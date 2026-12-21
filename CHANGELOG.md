@@ -7,11 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-21
+
 ### Changed
 
 - **管理后台界面收紧**：侧边栏改用线性图标并支持窄屏抽屉；个人资料页拆成
   「账号信息 / 编辑资料 / 安全设置」三个 Tab，资料与改密不再叠在同一屏。
   AI 管理页改用同一套 `Tabs`（daisyUI 5 `tabs-box`）。
+
+### Fixed
+
+- **web 生产依赖审计收敛**：`npm audit fix` 处理 follow-redirects（high）与
+  seroval（moderate）。生产依赖审计回到 0 漏洞。
 
 ### Dependencies
 
@@ -32,8 +39,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SQLite view 在 `view_sql` 变化时收敛重建。清 `.zig-cache` 后 38
   测试 + e2e 门禁全绿。
 
-### Dependencies
-
 - **zmodu v0.42.0 → v0.43.4** (git tag + content-hash pin). Drop-in: none
   of the new/deprecated surface is used here — the deprecated single-dim
   provider fields (`token_limit_param` / `temperature_param` /
@@ -46,16 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   migration-loader duplicate-marker leak fixed. Clean-cache verified
   38/38 backend tests.
 
-### Breaking (upstream rename)
-
-- **zigmodu renamed to zmodu** (upstream v0.42.0 removed the compat alias):
-  dependency key, module name, every `@import("zigmodu")` →
-  `@import("zmodu")`, and the `zigmodu_dep` variables in build.zig are now
-  `zmodu` (40 source files, mechanical). Pins moved to
-  `git+https://github.com/chy3xyz/zmodu?ref=v0.42.0`, hash prefix `zmodu-`.
-  `ZIGMODU_*` env fallbacks dropped upstream — none were used here.
-
-## [0.3.2] + zigmodu v0.39.11 → v0.39.18** (git tag +
+- **zent v0.91.0 → v0.96.0 + zigmodu v0.39.11 → v0.39.18** (git tag +
   content-hash pins). No touchpoints for the three zent breaking items in
   this codebase (PostgresDriver.cache reshaped — no direct cache setup
   here; `CrudService.insertMany`/`upsertMany` now take explicit tenant_id —
@@ -81,6 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Clean-cache verified: 38/38 backend tests, build, lint-fmt/lint-size and
   the e2e smoke (boot → probes → admin/login/info → graceful shutdown, no
   panic/leak).
+
+### Breaking (upstream rename)
+
+- **zigmodu renamed to zmodu** (upstream v0.42.0 removed the compat alias):
+  dependency key, module name, every `@import("zigmodu")` →
+  `@import("zmodu")`, and the `zigmodu_dep` variables in build.zig are now
+  `zmodu` (40 source files, mechanical). Pins moved to
+  `git+https://github.com/chy3xyz/zmodu?ref=v0.42.0`, hash prefix `zmodu-`.
+  `ZIGMODU_*` env fallbacks dropped upstream — none were used here.
 
 ### Added
 

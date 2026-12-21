@@ -1,6 +1,6 @@
 .{
     .name = .zenaipa,
-    .version = "0.3.2",
+    .version = "0.4.0",
     .fingerprint = 0x7a594f2f77f13f58,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
