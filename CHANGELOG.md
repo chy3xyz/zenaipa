@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Dependencies
 
+- **Zig 0.17.0 → 0.17.1 + zent v0.97.1 → v0.99.4 + zmodu v0.43.5 → v0.43.19**
+  （git tag + content-hash pin）。上游 `minimum_zig_version` 已升到 0.17.1，
+  CI / Dockerfile / zon 同步钉官方 0.17.1。本仓库用到的 zmodu / zent 签名
+  无破坏：HTTP 仍走 `Router.scope`，密码哈希仍是 100k PBKDF2，`driver.Class`
+  未做穷尽 switch。随带收益包括连接池握手不再跨 mutex、丢失连接归类为
+  `ConnectionFailed`、HTTP/1.1 连接缓冲零拷贝，以及 0.43.18 起 `tracing()`
+  回写 W3C `traceparent`（`x-trace-id` 仍传播）。zent 0.99.4 的
+  `readAggValue` 仍先试 `getInt`，LI-0001 的 SQLite TEXT 分组键 workaround
+  （逐状态 `Count`）保持不变。Debug 构建下登录 PBKDF2 约 3s，E2E 登录
+  curl 超时从 3s 放到 15s。清 `.zig-cache` 后 38 测试 + e2e 门禁全绿。
+
 - **zent v0.97.0 → v0.97.1 + zmodu v0.43.4 → v0.43.5**（上游最新）。
   zmodu 用面签名零变化（drop-in）。zent 0.97.1：outbox 时钟失败改为
   显式 `ClockUnavailable` 错误（避免 created_at=0 永久错序队列），

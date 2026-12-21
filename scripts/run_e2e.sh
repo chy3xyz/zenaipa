@@ -65,7 +65,8 @@ fi
 
 echo "e2e: admin + login + system/info"
 "$BIN/zenaipa-admin" create-admin --email "$ADMIN_EMAIL" --password "$ADMIN_PASS" >/dev/null 2>&1 || fail "create-admin"
-LOGIN_JSON=$(curl -sf -m 3 -X POST "http://127.0.0.1:$PORT/api/v1/auth/login" \
+# Debug 构建下 PBKDF2(100k) 校验约 3s，登录请求预算放到 15s，避免 curl -m 3 误杀。
+LOGIN_JSON=$(curl -sf -m 15 -X POST "http://127.0.0.1:$PORT/api/v1/auth/login" \
     -H 'Content-Type: application/json' \
     -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASS\"}") || fail "login request"
 TOKEN=$(printf '%s' "$LOGIN_JSON" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')

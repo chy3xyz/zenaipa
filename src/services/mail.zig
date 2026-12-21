@@ -176,8 +176,8 @@ const SmtpConnection = struct {
                 try t.reader.readSliceShort(&one)
             else blk: {
                 const stream = self.stream orelse unreachable;
-                // std.Io.net.Stream.read 在 0.17.0 stable 上 std 自身破碎（ReadResult 解构编译断），
-                // 与上游 zmodu v0.39.5 第 127 批同修法：阻塞 socket 读走 raw posix.read（0 → EOF）。
+                // std.Io.net.Stream.read 在 0.17.0 stable 上缺失/破碎；0.17.1 虽已补回，
+                // 阻塞 socket 读仍走 raw posix.read（0 → EOF），与既有 SMTP 路径保持一致。
                 break :blk try std.posix.read(stream.socket.handle, &one);
             };
             if (n == 0) return error.ConnectionClosed;

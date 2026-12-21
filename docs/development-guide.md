@@ -219,7 +219,7 @@ try tx.commit();
 
 ### 3.6 zent ≥ v0.30 新增能力(按需采用)
 
-当前基线 zent v0.97.0 + zmodu v0.43.4(0.42.0 起 zigmodu 改名 zmodu:依赖键/模块名/@import/env 前缀全换,兼容别名已删),以下能力可直接用:
+当前基线 zent v0.99.4 + zmodu v0.43.19(0.42.0 起 zigmodu 改名 zmodu:依赖键/模块名/@import/env 前缀全换,兼容别名已删),以下能力可直接用:
 
 - 业务键 upsert:`CreateBuilder.SaveOrUpdateOn(&.{"code"})` /
   `SaveIgnore()`(v0.30)——替代「exists 判断后 insert」,天然幂等
@@ -249,7 +249,7 @@ try tx.commit();
     ⚠️ `AggregateBy` 的**字符串分组键在 SQLite 上是坏的**:`readAggValue`
     先试 `getInt`,`sqlite3_column_int64` 把 TEXT 键强转为 `.int = 0`,
     各组计数会全部串零(PG 走纯文本协议 `parseInt` 失败后落到
-    `getText`,不受影响)。**v0.97.0 复查仍未修**(readAggValue 依旧
+    `getText`,不受影响)。**v0.99.4 复查仍未修**(readAggValue 依旧
     getInt 优先)。上游修复前,字符串分组的统计保持逐谓词
     `Count`(参考 task `countByStatus` 注释),整数分组键可放心用;
   - 按列 upsert 表达式:`SaveOrUpdateOnWith` + `UpsertSetExpr`
@@ -281,7 +281,7 @@ try tx.commit();
 - AI provider 配置注意(v0.43.2+):单维字段 `token_limit_param` / `temperature_param` /
   `reasoning_effort` 已弃用(保留一个版本),新代码用 `AiProvider.compat: ?ModelCompat`
   逐维补丁;本项目 provider 只配 endpoint/keys/models,未触这些字段。
-- zmodu v0.15.37–v0.43.4 要点:
+- zmodu v0.15.37–v0.43.19 要点:
   - **`http.UploadGuard`**(0.15.46,本项目 file 模块已接入):按字节
     嗅探判定文件类型,主动内容(SVG/HTML)改名也拒收;扩展名/格式
     白名单、扩展名↔内容一致性、单文件大小,判定顺序见其文档头;
@@ -441,6 +441,6 @@ spec 见上游 `docs/superpowers/specs/2026-10-16-life-issue-release-design.md`)
   面向上游自带 CI runner;本项目用 GitHub Actions,接入留待需要时
   (runner 里构建 zmodu 后在失败步调用)。
 - `.life/` 整目录入库(事实源本身,含派生 feed);首次播种:LI-0001
-  记录 zent AggregateBy SQLite TEXT 键强转 bug(v0.97.0 复查仍未修),
+  记录 zent AggregateBy SQLite TEXT 键强转 bug(v0.99.4 复查仍未修),
   release 0.3.2 已 publish。
 

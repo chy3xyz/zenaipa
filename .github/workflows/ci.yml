@@ -13,7 +13,7 @@ jobs:
       # 官方版直下，URL 与 Dockerfile 完全同构。/builds/ 只承载 dev 快照，
       # 正式版要走 /download/；mlugg/setup-zig 的 mirror 404、mirror:false
       # 拼官方 URL 报 Invalid URL（zweq 连续三轮 CI 实证），弃用该 action。
-      ZIG_VERSION: 0.17.0
+      ZIG_VERSION: 0.17.1
     steps:
       - uses: actions/checkout@v4
       # build.zig.zon pins zent/zmodu by git tag + content hash; Zig fetches
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: backend
     env:
-      ZIG_VERSION: 0.17.0
+      ZIG_VERSION: 0.17.1
     steps:
       - uses: actions/checkout@v4
       - name: Setup Zig

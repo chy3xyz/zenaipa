@@ -1,1 +1,1 @@
-v0.3.2-pin zmodu v0.43.4 (AI ModelCompat table, gpt-6 none-effort, migration loader leak fixes; drop-in)
+v0.3.2-pin zent v0.99.4 + zmodu v0.43.19 + Zig 0.17.1 (drop-in; e2e login timeout raised for debug PBKDF2)
