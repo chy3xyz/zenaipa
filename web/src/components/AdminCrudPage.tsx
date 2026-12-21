@@ -1,5 +1,7 @@
 import { Show, type JSX } from 'solid-js';
 
+import { PageHeader } from '#ui/components/PageHeader';
+
 interface AdminCrudPageProps {
   title: string;
   description?: string;
@@ -19,30 +21,28 @@ interface AdminCrudPageProps {
 export function AdminCrudPage(props: AdminCrudPageProps) {
   return (
     <div class="space-y-4">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 class="text-xl font-semibold">{props.title}</h2>
-          <Show when={props.description}>
-            <p class="mt-0.5 text-sm text-base-content/60">{props.description}</p>
-          </Show>
-          <Show when={props.total != null}>
-            <p class="mt-0.5 text-xs text-base-content/50">共 {props.total} 条</p>
-          </Show>
-        </div>
-        <div class="flex items-center gap-2">
-          {props.extra}
-          <Show when={props.onRefresh}>
-            <button type="button" class="btn btn-outline btn-sm" disabled={false} onClick={() => props.onRefresh?.()}>
-              刷新
-            </button>
-          </Show>
-          <Show when={props.onCreate}>
-            <button type="button" class="btn btn-primary btn-sm" onClick={() => props.onCreate?.()}>
-              {props.createLabel ?? '新增'}
-            </button>
-          </Show>
-        </div>
-      </div>
+      <PageHeader
+        title={props.title}
+        description={props.description}
+        extra={
+          <>
+            {props.extra}
+            <Show when={props.onRefresh}>
+              <button type="button" class="btn btn-outline btn-sm" disabled={false} onClick={() => props.onRefresh?.()}>
+                刷新
+              </button>
+            </Show>
+            <Show when={props.onCreate}>
+              <button type="button" class="btn btn-primary btn-sm" onClick={() => props.onCreate?.()}>
+                {props.createLabel ?? '新增'}
+              </button>
+            </Show>
+          </>
+        }
+      />
+      <Show when={props.total != null}>
+        <p class="-mt-2 text-xs text-base-content/50">共 {props.total} 条</p>
+      </Show>
 
       <Show when={props.filter}>
         <div class="rounded-box border border-base-300 bg-base-100 p-4">{props.filter}</div>

@@ -1,7 +1,7 @@
 import { createSignal, For, onMount, Show } from 'solid-js';
 
 import { getDashboard, toApiError, type DashboardData } from '#ui/api';
-import { StatCard } from '#ui/components';
+import { PageHeader, StatCard } from '#ui/components';
 import { formatDateTime } from '#ui/utils';
 
 function Dashboard() {
@@ -34,20 +34,20 @@ function Dashboard() {
 
   return (
     <div class="space-y-6">
-      <div class="flex items-center justify-between">
-        <div>
-          <h2 class="text-xl font-semibold">概览</h2>
-          <p class="text-sm text-base-content/60">平台运行状态一览</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <Show when={loadedAt() > 0}>
-            <span class="text-xs text-base-content/40">更新于 {formatDateTime(Math.floor(loadedAt() / 1000))}</span>
-          </Show>
-          <button type="button" class="btn btn-sm" onClick={() => void load()}>
-            刷新
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title="概览"
+        description="平台运行状态一览"
+        extra={
+          <>
+            <Show when={loadedAt() > 0}>
+              <span class="text-xs text-base-content/40">更新于 {formatDateTime(Math.floor(loadedAt() / 1000))}</span>
+            </Show>
+            <button type="button" class="btn btn-outline btn-sm" onClick={() => void load()}>
+              刷新
+            </button>
+          </>
+        }
+      />
 
       <Show when={error()}>
         <div role="alert" class="alert alert-error py-2 text-sm">
@@ -68,7 +68,7 @@ function Dashboard() {
             </div>
 
             <div class="grid gap-4 lg:grid-cols-2">
-              <div class="rounded-lg border border-base-300 p-4">
+              <div class="rounded-box border border-base-300 bg-base-100 p-4 shadow-sm">
                 <h3 class="mb-3 text-sm font-semibold text-base-content/70">近 7 天注册</h3>
                 <div class="flex h-32 items-end gap-2">
                   <For each={d().users.registered_last_7d}>
@@ -85,7 +85,7 @@ function Dashboard() {
                 </div>
               </div>
 
-              <div class="rounded-lg border border-base-300 p-4">
+              <div class="rounded-box border border-base-300 bg-base-100 p-4 shadow-sm">
                 <h3 class="mb-3 text-sm font-semibold text-base-content/70">任务队列</h3>
                 <div class="grid grid-cols-2 gap-3 text-sm">
                   <div class="flex items-center justify-between rounded bg-base-200 px-3 py-2">
