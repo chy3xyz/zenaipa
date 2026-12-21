@@ -8,3 +8,12 @@
 body {
   @apply bg-base-100 text-base-content;
 }
+
+::selection {
+  background: color-mix(in oklab, var(--color-primary) 28%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-primary) 70%, transparent);
+  outline-offset: 2px;
+}

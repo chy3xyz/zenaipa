@@ -209,7 +209,7 @@ function AiChat() {
       <aside class="flex w-56 shrink-0 flex-col rounded-lg border border-base-300 bg-base-200/50">
         <div class="border-b border-base-300 p-2">
           <button type="button" class="btn btn-primary btn-sm w-full" onClick={() => void onNewSession()}>
-            ＋ 新会话
+            新会话
           </button>
         </div>
         <div class="flex-1 space-y-1 overflow-y-auto p-2">
@@ -248,7 +248,6 @@ function AiChat() {
         <div class="flex-1 space-y-3 overflow-y-auto p-4">
           <Show when={messages().length === 0 && !busy()}>
             <div class="flex h-full flex-col items-center justify-center gap-2 text-base-content/50">
-              <p class="text-lg">🤖</p>
               <p class="text-sm">试试问我:「任务队列现在什么情况?」</p>
               <p class="text-xs">「最近有哪些用户注册?」「帮我发条通知给用户 1」</p>
             </div>

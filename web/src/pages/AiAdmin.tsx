@@ -21,6 +21,7 @@ import {
   DataTable,
   FormField,
   FormModal,
+  Tabs,
   useFeedback,
   type Column,
 } from '#ui/components';
@@ -296,20 +297,18 @@ function AiAdmin() {
       onRefresh={tab() === 'workflow' ? undefined : refreshActive}
       extra={
         <>
-          <div class="tabs tabs-boxed">
-            <button type="button" class={`tab tab-sm ${tab() === 'providers' ? 'tab-active' : ''}`} onClick={() => switchTab('providers')}>
-              Provider
-            </button>
-            <button type="button" class={`tab tab-sm ${tab() === 'approvals' ? 'tab-active' : ''}`} onClick={() => switchTab('approvals')}>
-              审批
-            </button>
-            <button type="button" class={`tab tab-sm ${tab() === 'runs' ? 'tab-active' : ''}`} onClick={() => switchTab('runs')}>
-              运行记录
-            </button>
-            <button type="button" class={`tab tab-sm ${tab() === 'workflow' ? 'tab-active' : ''}`} onClick={() => switchTab('workflow')}>
-              工作流
-            </button>
-          </div>
+          <Tabs
+            size="sm"
+            ariaLabel="AI 管理分区"
+            value={tab()}
+            onChange={switchTab}
+            items={[
+              { id: 'providers', label: 'Provider' },
+              { id: 'approvals', label: '审批' },
+              { id: 'runs', label: '运行记录' },
+              { id: 'workflow', label: '工作流' },
+            ]}
+          />
           <Show when={tab() === 'providers'}>
             <button type="button" class="btn btn-primary btn-sm" onClick={openCreate}>
               新建 Provider

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **管理后台界面收紧**：侧边栏改用线性图标并支持窄屏抽屉；个人资料页拆成
+  「账号信息 / 编辑资料 / 安全设置」三个 Tab，资料与改密不再叠在同一屏。
+  AI 管理页改用同一套 `Tabs`（daisyUI 5 `tabs-box`）。
+
 ### Dependencies
 
 - **zent v0.97.0 → v0.97.1 + zmodu v0.43.4 → v0.43.5**（上游最新）。
