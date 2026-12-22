@@ -99,7 +99,7 @@ Module APIs ──► Services ──► Persistence (zent, type-safe) ──►
          └── SkillRegistry → platform skills → human approval → run audit
 ```
 
-Every domain follows the same layout: `model` → `persistence` → `service` → `api` → `module`.
+Every domain follows the same layout: `model` → `persistence` → `service` → `api` → `module`. The `ai` module additionally declares `provider`, `session`, and `governance` subdomains; chat and skills stay in the module-root composition layer.
 
 ---
 

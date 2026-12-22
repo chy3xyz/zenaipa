@@ -44,6 +44,8 @@ data: {"answer":"<完整回答>","reasoning_content":"<完整推理>","budget_ex
 
 ### 1. `src/modules/ai/service.zig` — 给 Agent 挂 `hooks.on_delta`
 
+聊天编排仍在模块根 `service.zig`。Provider 选用在 `provider/service.zig`，会话消息在 `session/service.zig`，运行记录在 `governance/service.zig`。
+
 `chat()` 构造 Agent 时:
 
 ```zig

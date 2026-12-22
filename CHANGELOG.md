@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`ai` 模块拆成子域**：`provider` 拥有 `AiProvider`，`session` 拥有
+  `AiSession` 与 `AiMessage`，`governance` 拥有 `AiApproval` 与 `AiRun`。
+  聊天、技能和工作流留在模块根组合层，只通过各子域的 `service.zig` 访问。
+  HTTP 路径与行为不变。
+
 - **zmodu v0.43.19 → v0.43.21**（git tag + content-hash pin）。HTTP 改为
   `pub const routes` + `mountAll`，鉴权改为 catalog JWT
   （`jwtAuthFromCatalogWithPermissions`），handler 用 `self: *State`。

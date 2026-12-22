@@ -197,8 +197,14 @@ pub fn main(init: std.process.Init) !void {
     var template_store = mail_template.persistence.TemplateStore.init(allocator, store_env.client);
     var template_svc = mail_template.service.MailTemplateService.init(allocator, io, &template_store);
 
-    var ai_store = ai.persistence.AiStore.init(allocator, store_env.client);
-    var ai_svc = try ai.service.AiService.init(allocator, io, &ai_store, .{
+    var provider_store = ai.persistence.ProviderStore.init(allocator, store_env.client);
+    var session_store = ai.persistence.SessionStore.init(allocator, store_env.client);
+    var governance_store = ai.persistence.GovernanceStore.init(allocator, store_env.client);
+    var provider_svc = ai.provider_service.ProviderService.init(allocator, io, &provider_store, cfg.ai_key_secret);
+    defer provider_svc.deinit();
+    var session_svc = ai.session_service.SessionService.init(&session_store);
+    var governance_svc = ai.governance_service.GovernanceService.init(&governance_store);
+    var ai_svc = try ai.service.AiService.init(allocator, io, &provider_svc, &session_svc, &governance_svc, .{
         .key_secret = cfg.ai_key_secret,
         .daily_run_limit = cfg.ai_daily_run_limit,
     }, .{
@@ -206,7 +212,7 @@ pub fn main(init: std.process.Init) !void {
         .task_svc = &task_svc,
         .audit_svc = &audit_svc,
         .tenant_svc = &tenant_svc,
-        .ai_store = &ai_store,
+        .governance = &governance_svc,
         .notify_svc = &notify_svc,
     });
     defer ai_svc.deinit();

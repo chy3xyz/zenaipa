@@ -193,7 +193,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return null;
             };
-            defer row.free(self.svc.store.allocator);
+            defer row.free(self.svc.allocator);
             if (!row.admin) {
                 try ctx.sendErrorResponse(403, 403, "需要管理员权限");
                 return null;
@@ -206,12 +206,12 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
         fn listProviders(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
-            var result = self.svc.store.listProviders(params.page, params.page_size) catch |err| {
+            var result = self.svc.listProviders(params.page, params.page_size) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
-            defer result.free(self.svc.store.allocator);
+            defer result.free(self.svc.allocator);
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, ProviderDto, toProviderDto);
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
@@ -234,7 +234,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "endpoint 不允许：仅 http(s) 且不得指向内网/回环地址");
                 return;
             }
-            const encrypted = self.svc.encryptKeys(ctx.allocator, req.api_keys) catch |err| switch (err) {
+            const id = self.svc.createProvider(ctx.allocator, req.name, req.endpoint, req.api_keys, req.models, req.fallback_providers, req.enabled) catch |err| switch (err) {
                 error.MissingKeySecret => {
                     try ctx.sendErrorResponse(400, 400, "未配置 ZENAIPA_AI_KEY_SECRET,无法保存密钥");
                     return;
@@ -245,13 +245,6 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                     return;
                 },
             };
-            defer ctx.allocator.free(encrypted);
-            const now = zmodu.time.wallClockSeconds(self.svc.io);
-            const id = self.svc.store.createProvider(req.name, req.endpoint, encrypted, req.models, req.fallback_providers, req.enabled, now) catch |err| {
-                std.log.err("internal error: {s}", .{@errorName(err)});
-                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                return;
-            };
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "Provider 已创建", .data = .{ .id = id } });
         }
 
@@ -261,7 +254,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的 Provider ID");
                 return;
             };
-            const cur_opt = self.svc.store.getProvider(id) catch {
+            const cur_opt = self.svc.getProvider(id) catch {
                 try ctx.sendErrorResponse(500, 500, "服务器错误");
                 return;
             };
@@ -269,7 +262,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(404, 404, "Provider 不存在");
                 return;
             };
-            defer cur.free(self.svc.store.allocator);
+            defer cur.free(self.svc.allocator);
 
             const req = ctx.bindJsonLoose(UpdateProviderReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
@@ -290,40 +283,29 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 }
             }
 
-            var encrypted: []const u8 = cur.api_keys_encrypted;
-            var encrypted_owned: ?[]u8 = null;
-            defer if (encrypted_owned) |e| ctx.allocator.free(e);
-            if (req.api_keys) |keys| {
-                if (keys.len > 0) {
-                    encrypted_owned = self.svc.encryptKeys(ctx.allocator, keys) catch |err| switch (err) {
-                        error.MissingKeySecret => {
-                            try ctx.sendErrorResponse(400, 400, "未配置 ZENAIPA_AI_KEY_SECRET,无法保存密钥");
-                            return;
-                        },
-                        else => {
-                            std.log.err("internal error: {s}", .{@errorName(err)});
-                            try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                            return;
-                        },
-                    };
-                    encrypted = encrypted_owned.?;
-                }
-            }
-
-            const now = zmodu.time.wallClockSeconds(self.svc.io);
-            self.svc.store.updateProvider(
+            self.svc.updateProvider(
+                ctx.allocator,
                 id,
-                req.name orelse cur.name,
-                req.endpoint orelse cur.endpoint,
-                encrypted,
-                req.models orelse cur.models,
-                req.fallback_providers orelse cur.fallback_providers,
-                req.enabled orelse cur.enabled,
-                now,
-            ) catch |err| {
-                std.log.err("internal error: {s}", .{@errorName(err)});
-                try ctx.sendErrorResponse(500, 500, "服务器内部错误");
-                return;
+                req.name,
+                req.endpoint,
+                req.api_keys,
+                req.models,
+                req.fallback_providers,
+                req.enabled,
+            ) catch |err| switch (err) {
+                error.ProviderNotFound => {
+                    try ctx.sendErrorResponse(404, 404, "Provider 不存在");
+                    return;
+                },
+                error.MissingKeySecret => {
+                    try ctx.sendErrorResponse(400, 400, "未配置 ZENAIPA_AI_KEY_SECRET,无法保存密钥");
+                    return;
+                },
+                else => {
+                    std.log.err("internal error: {s}", .{@errorName(err)});
+                    try ctx.sendErrorResponse(500, 500, "服务器内部错误");
+                    return;
+                },
             };
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = null });
         }
@@ -334,7 +316,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的 Provider ID");
                 return;
             };
-            self.svc.store.deleteProvider(id) catch |err| {
+            self.svc.deleteProvider(id) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
@@ -350,12 +332,12 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 return;
             };
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
-            var result = self.svc.store.listSessions(uid, params.page, params.page_size) catch |err| {
+            var result = self.svc.listSessions(uid, params.page, params.page_size) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
-            defer result.free(self.svc.store.allocator);
+            defer result.free(self.svc.allocator);
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, SessionDto, toSessionDto);
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
@@ -371,8 +353,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             };
             defer if (req.title.len > 0) ctx.allocator.free(req.title);
             const tenant_id = mw.authTenantId(ctx) orelse 1;
-            const now = zmodu.time.wallClockSeconds(self.svc.io);
-            const id = try self.svc.store.createSession(uid, tenant_id, req.title, now);
+            const id = try self.svc.createSession(uid, tenant_id, req.title);
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "ok", .data = .{ .id = id } });
         }
 
@@ -385,17 +366,17 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            const session = (self.svc.store.getSession(sid, uid) catch null) orelse {
+            const session = (self.svc.getSession(sid, uid) catch null) orelse {
                 try ctx.sendErrorResponse(404, 404, "会话不存在");
                 return;
             };
-            defer session.free(self.svc.store.allocator);
-            var result = self.svc.store.listMessages(sid) catch |err| {
+            defer session.free(self.svc.allocator);
+            var result = self.svc.listMessages(sid) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
-            defer result.free(self.svc.store.allocator);
+            defer result.free(self.svc.allocator);
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, MessageDto, toMessageDto);
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{ .list = dtos, .total = result.total } });
         }
@@ -409,11 +390,11 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            const session = (self.svc.store.getSession(sid, uid) catch null) orelse {
+            const session = (self.svc.getSession(sid, uid) catch null) orelse {
                 try ctx.sendErrorResponse(404, 404, "会话不存在");
                 return;
             };
-            defer session.free(self.svc.store.allocator);
+            defer session.free(self.svc.allocator);
 
             const req = ctx.bindJsonLoose(ChatReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
@@ -427,7 +408,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             }
 
             const now = zmodu.time.wallClockSeconds(self.svc.io);
-            _ = self.svc.store.addMessage(sid, "user", content, "", now) catch |err| {
+            _ = self.svc.addMessage(sid, "user", content, "", now) catch |err| {
                 std.log.err("[ai] persist user message failed: {s}", .{@errorName(err)});
             };
 
@@ -487,10 +468,10 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try sse2.done();
             }
 
-            _ = self.svc.store.addMessage(sid, "assistant", outcome.answer, outcome.reasoning, now) catch |err| {
+            _ = self.svc.addMessage(sid, "assistant", outcome.answer, outcome.reasoning, now) catch |err| {
                 std.log.err("[ai] persist assistant message failed: {s}", .{@errorName(err)});
             };
-            _ = self.svc.store.touchSession(sid, now) catch |err| {
+            _ = self.svc.touchSession(sid, now) catch |err| {
                 std.log.warn("[ai] touch session failed: {s}", .{@errorName(err)});
             };
             try ctx.jsonStruct(200, .{
@@ -513,7 +494,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            _ = self.svc.store.deleteSession(sid, uid) catch |err| {
+            _ = self.svc.deleteSession(sid, uid) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
@@ -559,12 +540,12 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
             const status = ctx.queryParam("status");
-            var result = self.svc.store.listApprovals(status, params.page, params.page_size) catch |err| {
+            var result = self.svc.listApprovals(status, params.page, params.page_size) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
-            defer result.free(self.svc.store.allocator);
+            defer result.free(self.svc.allocator);
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, ApprovalDto, toApprovalDto);
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
@@ -599,12 +580,12 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
             const uid = ctx.queryInt(i64, "user_id", 0); // harden: ignore tenant-from-query // audit: ignore b22 — admin run filter, caller identity comes from the JWT
-            var result = self.svc.store.listRuns(if (uid > 0) uid else null, params.page, params.page_size) catch |err| {
+            var result = self.svc.listRuns(if (uid > 0) uid else null, params.page, params.page_size) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
-            defer result.free(self.svc.store.allocator);
+            defer result.free(self.svc.allocator);
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, RunDto, toRunDto);
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
