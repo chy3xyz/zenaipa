@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **README 与文档包装**：双语 README 改为先给界面、快速开始和文档目录；
+  配置、API、上手步骤拆到 `docs/`。补上 CI 徽章、真实界面截图、
+  `SECURITY.md`，以及 Issue / PR 模板。后端测试数更正为 39，前端测试数
+  更正为 22。公开注册固定进入默认租户，不再写成读取 `X-Tenant-ID`。
+  上手、配置和 API 另有英文版 `docs/en/`。开发指南写明何时拆子域：
+  按会分开变化的聚合拆，同一聚合里的令牌表留在 `user`。
+
 - **`ai` 模块拆成子域**：`provider` 拥有 `AiProvider`，`session` 拥有
   `AiSession` 与 `AiMessage`，`governance` 拥有 `AiApproval` 与 `AiRun`。
   聊天、技能和工作流留在模块根组合层，只通过各子域的 `service.zig` 访问。

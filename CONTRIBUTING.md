@@ -1,41 +1,33 @@
-# Contributing to Zenaipa
+# 参与贡献
 
-Thanks for taking the time to contribute! This project follows a small set of
-conventions to keep reviews fast and the codebase consistent.
+欢迎提交问题和 Pull Request。开始前请先读 [开发指南](docs/development-guide.md)。
 
-## Getting started
+## 本地准备
 
-1. Fork the repository and create a feature branch from `main`:
+需要 Zig 0.17.1 和 Node.js 22。完整启动步骤见 [快速开始](docs/getting-started.md)。
 
-   ```bash
-   git checkout -b feat/your-change
-   ```
+```bash
+git checkout -b feat/your-change
+zig build test
+cd web && npm ci && npm run typecheck && npm test && npm run build
+```
 
-2. Make your changes, then verify them locally:
+Zig 代码保持 `zig fmt`。前端保持现有 TypeScript 风格。
 
-   ```bash
-   zig build test
-   cd web && npm run typecheck && npm run build
-   ```
+## 约定
 
-3. Keep Zig code formatted with `zig fmt .` and frontend code consistent with the
-   existing TypeScript style.
+- 新领域按 `model` → `persistence` → `service` → `api` → `module` 放置。
+- 新的 zent schema 登记到 `src/schema.zig`。
+- 后端行为补测试，入口在 `src/tests.zig`。
+- 新的环境变量使用 `ZENAIPA_` 前缀，并同步 [配置文档](docs/configuration.md) 与两份 README 中的必要说明。
+- 用户可见的变更写入 [CHANGELOG.md](CHANGELOG.md) 的 Unreleased 节。
 
-4. Open a pull request against `main` with a clear description of the change and
-   any related issue number.
+## Pull Request
 
-## Guidelines
+请针对 `main` 打开 PR，说明改了什么、如何验证。模板会在打开 PR 时出现。
 
-- Follow the module layout for new domains:
-  `model` (schema) → `persistence` → `service` → `api` → `module`.
-- Register new zent schemas in `src/schema.zig` so migrations and the shared
-  client stay in sync.
-- Add tests for new backend behavior in `src/tests.zig` (in-memory SQLite is
-  available via the `openMemory` helper).
-- Keep environment configuration in `src/config.zig` with the `ZENAIPA_` prefix,
-  and document it in both `README.md` and `README.zh-CN.md`.
+安全问题不要开公开 Issue，按 [SECURITY.md](SECURITY.md) 报告。讨论请遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
-## Report issues
+## 报告问题
 
-Please use GitHub Issues for bug reports and feature requests. Include the Zig
-version, OS, and reproduction steps where possible.
+使用 GitHub Issues。请附上 Zig 版本、操作系统和复现步骤。

@@ -46,7 +46,8 @@ pg_restore -d zenaipa_new backups/zenaipa-*.dump
 
 ## 运维清单(生产)
 
-- 设置 `ZENAIPA_JWT_SECRET`、`ZENAIPA_AI_KEY_SECRET`(缺少时 PostgreSQL 模式拒绝启动)。
-- 限制 `/metrics` 到监控网段:`ZENAIPA_METRICS_ALLOW_IPS=10.0.0.0/8`(注意当前为精确 IP 匹配)。
+- 设置 `ZENAIPA_JWT_SECRET`。PostgreSQL 或 `ZENAIPA_ENV=production` 时，未显式设置会拒绝启动。
+- 需要保存 AI Provider 密钥时设置 `ZENAIPA_AI_KEY_SECRET`；未设置时进程仍可启动，但保存密钥会失败。
+- 限制 `/metrics` 时填写精确 IP，例如 `ZENAIPA_METRICS_ALLOW_IPS=10.0.0.8,10.0.0.9`。当前按完整 IP 匹配，不支持 CIDR。
 - 审计日志按 `ZENAIPA_AUDIT_RETENTION_DAYS`(默认 180 天)自动清理;如需归档,在清理前导出 CSV。
 - 容器部署:`docker build` 后挂载 `/data` 卷(DB + uploads),SIGTERM 会自动优雅排空在途请求。
