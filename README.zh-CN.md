@@ -99,7 +99,7 @@ Zig HTTP 服务（zmodu,异步 fiber）
          └── SkillRegistry → 平台技能 → 人工审批 → 运行审计
 ```
 
-每个领域统一分层:`model` → `persistence` → `service` → `api` → `module`。
+每个领域统一分层:`model` → `persistence` → `service` → `api` → `module`。`ai` 模块另声明 `provider`、`session`、`governance` 三个子域；聊天和技能留在模块根组合层。
 
 ---
 

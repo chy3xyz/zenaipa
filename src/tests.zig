@@ -654,43 +654,34 @@ test "ai: provider key encryption round-trip + tamper detection" {
     const allocator = std.testing.allocator;
     var env = try openMemory(allocator);
     defer env.deinit();
-    var ai_store = ai.persistence.AiStore.init(allocator, env.client);
+    var provider_store = ai.persistence.ProviderStore.init(allocator, env.client);
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
+    var governance_store = ai.persistence.GovernanceStore.init(allocator, env.client);
     var user_store = user.persistence.UserStore.init(allocator, env.client);
     var task_store = task.persistence.TaskStore.init(allocator, env.client);
     var audit_store = audit.persistence.AuditStore.init(allocator, env.client);
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
-
-    const RefA = struct {
-        var user_svc_ref: *user.service.UserService = undefined;
-        var task_svc_ref: *task.service.TaskService = undefined;
-        var audit_svc_ref: *audit.service.AuditService = undefined;
-        var tenant_svc_ref: *tenant.service.TenantService = undefined;
-        var ai_store_ref: *ai.persistence.AiStore = undefined;
-        var notify_ref: *notify.service.NotificationService = undefined;
-    };
     var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "testkit-secret" });
     var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
     var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
     var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
     var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
-    RefA.user_svc_ref = &user_svc;
-    RefA.task_svc_ref = &task_svc;
-    RefA.audit_svc_ref = &audit_svc;
-    RefA.tenant_svc_ref = &tenant_svc;
-    RefA.ai_store_ref = &ai_store;
-    RefA.notify_ref = &notify_svc;
+    var provider_svc = ai.provider_service.ProviderService.init(allocator, std.testing.io, &provider_store, "master-secret");
+    defer provider_svc.deinit();
+    var session_svc = ai.session_service.SessionService.init(&session_store);
+    var governance_svc = ai.governance_service.GovernanceService.init(&governance_store);
     const refs = ai.service.SkillsRefs{
-        .user_svc = RefA.user_svc_ref,
-        .task_svc = RefA.task_svc_ref,
-        .audit_svc = RefA.audit_svc_ref,
-        .tenant_svc = RefA.tenant_svc_ref,
-        .ai_store = RefA.ai_store_ref,
-        .notify_svc = RefA.notify_ref,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
+        .governance = &governance_svc,
+        .notify_svc = &notify_svc,
     };
 
-    var svc = try ai.service.AiService.init(allocator, std.testing.io, &ai_store, .{ .key_secret = "master-secret" }, refs);
+    var svc = try ai.service.AiService.init(allocator, std.testing.io, &provider_svc, &session_svc, &governance_svc, .{ .key_secret = "master-secret" }, refs);
     defer svc.deinit();
 
     // 加密 → 解密 round-trip。
@@ -701,12 +692,16 @@ test "ai: provider key encryption round-trip + tamper detection" {
     try std.testing.expectEqualStrings("[\"sk-abc\"]", dec);
 
     // 错误主密钥 → 认证失败(防篡改/防错配)。
-    var svc2 = try ai.service.AiService.init(allocator, std.testing.io, &ai_store, .{ .key_secret = "wrong-secret" }, refs);
+    var provider_svc2 = ai.provider_service.ProviderService.init(allocator, std.testing.io, &provider_store, "wrong-secret");
+    defer provider_svc2.deinit();
+    var svc2 = try ai.service.AiService.init(allocator, std.testing.io, &provider_svc2, &session_svc, &governance_svc, .{ .key_secret = "wrong-secret" }, refs);
     defer svc2.deinit();
     try std.testing.expectError(error.AuthenticationFailed, svc2.decryptKeys(allocator, enc));
 
     // 未配置主密钥 → MissingKeySecret。
-    var svc3 = try ai.service.AiService.init(allocator, std.testing.io, &ai_store, .{ .key_secret = "" }, refs);
+    var provider_svc3 = ai.provider_service.ProviderService.init(allocator, std.testing.io, &provider_store, "");
+    defer provider_svc3.deinit();
+    var svc3 = try ai.service.AiService.init(allocator, std.testing.io, &provider_svc3, &session_svc, &governance_svc, .{ .key_secret = "" }, refs);
     defer svc3.deinit();
     try std.testing.expectError(error.MissingKeySecret, svc3.encryptKeys(allocator, "x"));
 }
@@ -715,7 +710,9 @@ test "ai: notify.send approval pending → approve executes, double-resolve reje
     const allocator = std.testing.allocator;
     var env = try openMemory(allocator);
     defer env.deinit();
-    var ai_store = ai.persistence.AiStore.init(allocator, env.client);
+    var provider_store = ai.persistence.ProviderStore.init(allocator, env.client);
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
+    var governance_store = ai.persistence.GovernanceStore.init(allocator, env.client);
     var user_store = user.persistence.UserStore.init(allocator, env.client);
     var task_store = task.persistence.TaskStore.init(allocator, env.client);
     var audit_store = audit.persistence.AuditStore.init(allocator, env.client);
@@ -727,19 +724,23 @@ test "ai: notify.send approval pending → approve executes, double-resolve reje
     var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
     var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
     var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
+    var provider_svc = ai.provider_service.ProviderService.init(allocator, std.testing.io, &provider_store, "master-secret");
+    defer provider_svc.deinit();
+    var session_svc = ai.session_service.SessionService.init(&session_store);
+    var governance_svc = ai.governance_service.GovernanceService.init(&governance_store);
     const refs = ai.service.SkillsRefs{
         .user_svc = &user_svc,
         .task_svc = &task_svc,
         .audit_svc = &audit_svc,
         .tenant_svc = &tenant_svc,
-        .ai_store = &ai_store,
+        .governance = &governance_svc,
         .notify_svc = &notify_svc,
     };
-    var svc = try ai.service.AiService.init(allocator, std.testing.io, &ai_store, .{ .key_secret = "master-secret" }, refs);
+    var svc = try ai.service.AiService.init(allocator, std.testing.io, &provider_svc, &session_svc, &governance_svc, .{ .key_secret = "master-secret" }, refs);
     defer svc.deinit();
 
     _ = try user_store.createUser("Alice", "a@x.com", "hash", false, false, 1, 100);
-    const approval_id = try ai_store.createApproval(1, 7, "zenaipa.notify.send", "{\"user_id\":1,\"title\":\"hi\",\"body\":\"hello\",\"kind\":\"info\"}", 100);
+    const approval_id = try governance_store.createApproval(1, 7, "zenaipa.notify.send", "{\"user_id\":1,\"title\":\"hi\",\"body\":\"hello\",\"kind\":\"info\"}", 100);
     try std.testing.expectEqual(@as(i64, 0), try notify_svc.unreadCount(1));
 
     // 批准 → 实际发送通知。
@@ -748,7 +749,7 @@ test "ai: notify.send approval pending → approve executes, double-resolve reje
 
     // 重复处理 → false。
     try std.testing.expect(!try svc.approve(allocator, approval_id, 1, true));
-    const row = (try ai_store.getApproval(approval_id)).?;
+    const row = (try governance_store.getApproval(approval_id)).?;
     defer row.free(allocator);
     try std.testing.expectEqualStrings("approved", row.status);
 }
@@ -757,7 +758,9 @@ test "ai: run quota counts within rolling window + health workflow" {
     const allocator = std.testing.allocator;
     var env = try openMemory(allocator);
     defer env.deinit();
-    var ai_store = ai.persistence.AiStore.init(allocator, env.client);
+    var provider_store = ai.persistence.ProviderStore.init(allocator, env.client);
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
+    var governance_store = ai.persistence.GovernanceStore.init(allocator, env.client);
     var user_store = user.persistence.UserStore.init(allocator, env.client);
     var task_store = task.persistence.TaskStore.init(allocator, env.client);
     var audit_store = audit.persistence.AuditStore.init(allocator, env.client);
@@ -769,37 +772,41 @@ test "ai: run quota counts within rolling window + health workflow" {
     var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
     var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
     var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
+    var provider_svc = ai.provider_service.ProviderService.init(allocator, std.testing.io, &provider_store, "master-secret");
+    defer provider_svc.deinit();
+    var session_svc = ai.session_service.SessionService.init(&session_store);
+    var governance_svc = ai.governance_service.GovernanceService.init(&governance_store);
     const refs = ai.service.SkillsRefs{
         .user_svc = &user_svc,
         .task_svc = &task_svc,
         .audit_svc = &audit_svc,
         .tenant_svc = &tenant_svc,
-        .ai_store = &ai_store,
+        .governance = &governance_svc,
         .notify_svc = &notify_svc,
     };
-    var svc = try ai.service.AiService.init(allocator, std.testing.io, &ai_store, .{ .key_secret = "master-secret" }, refs);
+    var svc = try ai.service.AiService.init(allocator, std.testing.io, &provider_svc, &session_svc, &governance_svc, .{ .key_secret = "master-secret" }, refs);
     defer svc.deinit();
 
     // 用量快照字段(tokens/steps/tool_calls/tool_errors)持久化往返。
-    _ = try ai_store.createRun(0, 7, 1, "chat", "hi", "test-model", 0, 0, 0, 0, 0, "ok", "", 100);
-    _ = try ai_store.createRun(0, 7, 1, "chat", "hi", "test-model", 12, 34, 3, 2, 1, "ok", "", 200);
-    _ = try ai_store.createRun(0, 8, 1, "chat", "hi", "test-model", 0, 0, 0, 0, 0, "ok", "", 300);
-    try std.testing.expectEqual(@as(i64, 2), try ai_store.runCountForUser(7, 50));
+    _ = try governance_store.createRun(0, 7, 1, "chat", "hi", "test-model", 0, 0, 0, 0, 0, "ok", "", 100);
+    _ = try governance_store.createRun(0, 7, 1, "chat", "hi", "test-model", 12, 34, 3, 2, 1, "ok", "", 200);
+    _ = try governance_store.createRun(0, 8, 1, "chat", "hi", "test-model", 0, 0, 0, 0, 0, "ok", "", 300);
+    try std.testing.expectEqual(@as(i64, 2), try governance_store.runCountForUser(7, 50));
     // zent v0.34 SumOrZero:有数据窗口照常聚合;空窗口(无 run)回 0 而非
     // `Sum` 对 SQL NULL 抛 error.TypeMismatch。
     {
-        const agg = try ai_store.quotaForUser(7, 50);
+        const agg = try governance_store.quotaForUser(7, 50);
         try std.testing.expectEqual(@as(i64, 12), agg.tokens_in);
         try std.testing.expectEqual(@as(i64, 34), agg.tokens_out);
     }
     {
-        const empty = try ai_store.quotaForUser(999, 50);
+        const empty = try governance_store.quotaForUser(999, 50);
         try std.testing.expectEqual(@as(i64, 0), empty.tokens_in);
         try std.testing.expectEqual(@as(i64, 0), empty.tokens_out);
     }
     {
         // listRuns 按 created_at 降序:最新一条(200)带用量快照。
-        var runs = try ai_store.listRuns(7, 1, 10);
+        var runs = try governance_store.listRuns(7, 1, 10);
         defer runs.free(allocator);
         try std.testing.expectEqual(@as(i64, 12), runs.items[0].tokens_in);
         try std.testing.expectEqual(@as(i64, 34), runs.items[0].tokens_out);
@@ -850,12 +857,12 @@ test "ai: message reasoning_content persists and round-trips" {
     const allocator = std.testing.allocator;
     var env = try openMemory(allocator);
     defer env.deinit();
-    var ai_store = ai.persistence.AiStore.init(allocator, env.client);
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
 
-    _ = try ai_store.addMessage(1, "user", "你好", "", 100);
-    _ = try ai_store.addMessage(1, "assistant", "这是回答", "这是推理过程(thinking chain)", 110);
+    _ = try session_store.addMessage(1, "user", "你好", "", 100);
+    _ = try session_store.addMessage(1, "assistant", "这是回答", "这是推理过程(thinking chain)", 110);
 
-    var msgs = try ai_store.listMessages(1);
+    var msgs = try session_store.listMessages(1);
     defer msgs.free(allocator);
     try std.testing.expectEqual(@as(i64, 2), msgs.total);
     try std.testing.expectEqualStrings("这是回答", msgs.items[1].content);
@@ -867,24 +874,45 @@ test "ai: deleting a session cascades to its messages" {
     const allocator = std.testing.allocator;
     var env = try openMemory(allocator);
     defer env.deinit();
-    var ai_store = ai.persistence.AiStore.init(allocator, env.client);
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
 
-    const sid = try ai_store.createSession(7, 1, "会话", 100);
-    _ = try ai_store.addMessage(sid, "user", "hi", "", 100);
-    _ = try ai_store.addMessage(sid, "assistant", "hello", "thinking", 110);
+    const sid = try session_store.createSession(7, 1, "会话", 100);
+    _ = try session_store.addMessage(sid, "user", "hi", "", 100);
+    _ = try session_store.addMessage(sid, "assistant", "hello", "thinking", 110);
 
-    try std.testing.expect(try ai_store.deleteSession(sid, 7));
-    var msgs = try ai_store.listMessages(sid);
+    try std.testing.expect(try session_store.deleteSession(sid, 7, 1));
+    var msgs = try session_store.listMessages(sid);
     defer msgs.free(allocator);
     try std.testing.expectEqual(@as(i64, 0), msgs.total); // 消息已级联清除
-    try std.testing.expect((try ai_store.getSession(sid, 7)) == null);
+    try std.testing.expect((try session_store.getSession(sid, 7, 1)) == null);
+}
+
+test "ai: session reads and deletes stay inside the caller tenant" {
+    const allocator = std.testing.allocator;
+    var env = try openMemory(allocator);
+    defer env.deinit();
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
+
+    const sid = try session_store.createSession(7, 1, "租户会话", 100);
+    try std.testing.expect((try session_store.getSession(sid, 7, 2)) == null);
+    var other = try session_store.listSessions(7, 2, 1, 20);
+    defer other.free(allocator);
+    try std.testing.expectEqual(@as(i64, 0), other.total);
+    try std.testing.expect(!try session_store.deleteSession(sid, 7, 2));
+    const kept = (try session_store.getSession(sid, 7, 1)) orelse return error.TestUnexpectedResult;
+    defer kept.free(allocator);
+    var own = try session_store.listSessions(7, 1, 1, 20);
+    defer own.free(allocator);
+    try std.testing.expectEqual(@as(i64, 1), own.total);
 }
 
 test "ai: approval resolve writes audit log" {
     const allocator = std.testing.allocator;
     var env = try openMemory(allocator);
     defer env.deinit();
-    var ai_store = ai.persistence.AiStore.init(allocator, env.client);
+    var provider_store = ai.persistence.ProviderStore.init(allocator, env.client);
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
+    var governance_store = ai.persistence.GovernanceStore.init(allocator, env.client);
     var user_store = user.persistence.UserStore.init(allocator, env.client);
     var task_store = task.persistence.TaskStore.init(allocator, env.client);
     var audit_store = audit.persistence.AuditStore.init(allocator, env.client);
@@ -896,18 +924,22 @@ test "ai: approval resolve writes audit log" {
     var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
     var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
     var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
+    var provider_svc = ai.provider_service.ProviderService.init(allocator, std.testing.io, &provider_store, "master-secret");
+    defer provider_svc.deinit();
+    var session_svc = ai.session_service.SessionService.init(&session_store);
+    var governance_svc = ai.governance_service.GovernanceService.init(&governance_store);
     const refs = ai.service.SkillsRefs{
         .user_svc = &user_svc,
         .task_svc = &task_svc,
         .audit_svc = &audit_svc,
         .tenant_svc = &tenant_svc,
-        .ai_store = &ai_store,
+        .governance = &governance_svc,
         .notify_svc = &notify_svc,
     };
-    var svc = try ai.service.AiService.init(allocator, std.testing.io, &ai_store, .{ .key_secret = "master-secret" }, refs);
+    var svc = try ai.service.AiService.init(allocator, std.testing.io, &provider_svc, &session_svc, &governance_svc, .{ .key_secret = "master-secret" }, refs);
     defer svc.deinit();
 
-    const approval_id = try ai_store.createApproval(1, 7, "zenaipa.notify.send", "{\"user_id\":1,\"title\":\"t\",\"body\":\"b\",\"kind\":\"info\"}", 100);
+    const approval_id = try governance_store.createApproval(1, 7, "zenaipa.notify.send", "{\"user_id\":1,\"title\":\"t\",\"body\":\"b\",\"kind\":\"info\"}", 100);
     _ = try user_store.createUser("Boss", "boss@x.com", "hash", false, true, 1, 100);
     _ = try svc.approve(allocator, approval_id, 2, true);
 

@@ -31,13 +31,11 @@ jobs:
         run: zig build lint-size
       - name: Zig build + tests
         run: zig build test --summary all
-      - name: zmodu doctor, harden, and audit
+      - name: zmodu ci
         run: |
           git clone --depth 1 --branch v0.43.21 https://github.com/chy3xyz/zmodu "$RUNNER_TEMP/zmodu"
           (cd "$RUNNER_TEMP/zmodu" && zig build)
-          "$RUNNER_TEMP/zmodu/zig-out/bin/zmodu" doctor .
-          "$RUNNER_TEMP/zmodu/zig-out/bin/zmodu" harden .
-          "$RUNNER_TEMP/zmodu/zig-out/bin/zmodu" audit .
+          "$RUNNER_TEMP/zmodu/zig-out/bin/zmodu" ci .
 
   # 真实进程冒烟:关机 panic/泄漏门禁(单测看不见请求 arena 的 no-op free 泄漏)。
   e2e:

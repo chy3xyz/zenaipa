@@ -88,7 +88,7 @@ pub fn UserApi(comptime Service: type) type {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return null;
             };
-            defer row.free(self.svc.store.allocator);
+            defer row.free(self.svc.allocator);
             if (!row.admin) {
                 try ctx.sendErrorResponse(403, 403, "需要管理员权限");
                 return null;
@@ -163,7 +163,7 @@ pub fn UserApi(comptime Service: type) type {
                 try ctx.sendErrorResponse(404, 404, "用户不存在");
                 return;
             };
-            defer row.free(self.svc.store.allocator);
+            defer row.free(self.svc.allocator);
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = toDto(row) });
         }
 
@@ -241,7 +241,7 @@ pub fn UserApi(comptime Service: type) type {
                     try ctx.sendErrorResponse(404, 404, "用户不存在");
                     return;
                 };
-                defer cur.free(self.svc.store.allocator);
+                defer cur.free(self.svc.allocator);
 
                 if (req.email) |new_email| {
                     const taken = self.svc.emailTakenByOther(ctx.allocator, id, new_email) catch {
@@ -291,8 +291,7 @@ pub fn UserApi(comptime Service: type) type {
                 try ctx.sendErrorResponse(400, 400, "不能踢下线当前登录账号");
                 return;
             }
-            const now = zmodu.time.wallClockSeconds(self.svc.io);
-            self.svc.store.bumpTokenVersion(id, now) catch |err| switch (err) {
+            self.svc.bumpTokenVersion(id) catch |err| switch (err) {
                 error.UserNotFound => {
                     try ctx.sendErrorResponse(404, 404, "用户不存在");
                     return;

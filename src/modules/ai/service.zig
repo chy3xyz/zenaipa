@@ -1,32 +1,32 @@
-//! AI service — provider management (encrypted keys), platform skills,
-//! agentic chat, human approvals and run/quota tracking.
+//! AI composition service — skills, agentic chat, approvals, and workflow.
 //!
-//! Reuses zmodu.ai's in-memory facilities (KeyManager-style provider,
-//! SkillRegistry, Agent, Budget, metrics); persistence (providers, sessions,
-//! messages, approvals, runs) lives in zent tables.
+//! Provider, session, and governance subdomains own their tables. This file
+//! orchestrates those public services and the cross-module skills.
 
 const std = @import("std");
 const zmodu = @import("zmodu");
-const persist = @import("persistence.zig");
 
 const ai = zmodu.ai;
 const url_guard = @import("../../http/url_guard.zig");
+const provider_svc = @import("provider/service.zig");
+const session_svc = @import("session/service.zig");
+const governance_svc = @import("governance/service.zig");
 const user_svc_mod = @import("../user/service.zig");
 const task_svc_mod = @import("../task/service.zig");
 const audit_svc_mod = @import("../audit/service.zig");
 const tenant_svc_mod = @import("../tenant/service.zig");
 const notify_svc_mod = @import("../notify/service.zig");
 
-pub const ProviderRow = persist.ProviderRow;
-pub const SessionRow = persist.SessionRow;
-pub const MessageRow = persist.MessageRow;
-pub const ApprovalRow = persist.ApprovalRow;
-pub const RunRow = persist.RunRow;
-pub const ProviderListResult = persist.ProviderListResult;
-pub const SessionListResult = persist.SessionListResult;
-pub const MessageListResult = persist.MessageListResult;
-pub const ApprovalListResult = persist.ApprovalListResult;
-pub const RunListResult = persist.RunListResult;
+pub const ProviderRow = provider_svc.ProviderRow;
+pub const SessionRow = session_svc.SessionRow;
+pub const MessageRow = session_svc.MessageRow;
+pub const ApprovalRow = governance_svc.ApprovalRow;
+pub const RunRow = governance_svc.RunRow;
+pub const ProviderListResult = provider_svc.ProviderListResult;
+pub const SessionListResult = session_svc.SessionListResult;
+pub const MessageListResult = session_svc.MessageListResult;
+pub const ApprovalListResult = governance_svc.ApprovalListResult;
+pub const RunListResult = governance_svc.RunListResult;
 
 /// Permission code granted to admin users (checked by skills).
 pub const PERM_ADMIN = "admin";
@@ -46,7 +46,7 @@ pub const SkillsRefs = struct {
     task_svc: *task_svc_mod.TaskService,
     audit_svc: *audit_svc_mod.AuditService,
     tenant_svc: *tenant_svc_mod.TenantService,
-    ai_store: *persist.AiStore,
+    governance: *governance_svc.GovernanceService,
     notify_svc: *notify_svc_mod.NotificationService,
 };
 
@@ -73,8 +73,7 @@ pub const UsageDelta = struct {
     canceled: usize = 0,
 };
 
-/// 纯函数:本次 run 用量 = 运行后累计快照 − 运行前累计快照
-/// (同一累加器单调递增,差值非负;避免逐字段 .load 与 {d} 传 atomic 的编译错误)。
+/// 纯函数:本次 run 用量 = 运行后累计快照 − 运行前累计快照。
 pub fn usageDelta(before: ai.AgentMetrics.Stats, after: ai.AgentMetrics.Stats) UsageDelta {
     return .{
         .runs = after.runs - before.runs,
@@ -91,9 +90,10 @@ pub fn usageDelta(before: ai.AgentMetrics.Stats, after: ai.AgentMetrics.Stats) U
 pub const AiService = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    store: *persist.AiStore,
+    providers: *provider_svc.ProviderService,
+    sessions: *session_svc.SessionService,
+    governance: *governance_svc.GovernanceService,
     cfg: AiConfig,
-    http: zmodu.http.HttpClient,
     registry: ai.SkillRegistry,
     agent_metrics: ai.AgentMetrics,
     bulkhead: zmodu.Bulkhead,
@@ -101,8 +101,6 @@ pub const AiService = struct {
     breaker: zmodu.CircuitBreaker,
     refs: SkillsRefs,
 
-    /// 读取当前累计值组装 AgentMetrics 快照(逐字段 atomic load,无锁;供
-    /// run 起点与 /metrics 渲染使用,避免整 struct 拷贝与并发写回竞争)。
     pub fn currentAgentMetrics(self: *AiService) ai.AgentMetrics {
         const s = self.agent_metrics.toStats();
         return .{
@@ -117,9 +115,6 @@ pub const AiService = struct {
         };
     }
 
-    /// 原子累加本次 run 的用量增量。AgentMetrics 字段均为 atomic.Value,
-    /// 逐字段 fetchAdd 无锁且并发安全(整 struct 覆盖写回会丢增量/回退,
-    /// 故不采用)。
     pub fn addAgentMetrics(self: *AiService, d: UsageDelta) void {
         _ = self.agent_metrics.runs.fetchAdd(d.runs, .monotonic);
         _ = self.agent_metrics.steps.fetchAdd(d.steps, .monotonic);
@@ -134,16 +129,19 @@ pub const AiService = struct {
     pub fn init(
         allocator: std.mem.Allocator,
         io: std.Io,
-        store: *persist.AiStore,
+        providers: *provider_svc.ProviderService,
+        sessions: *session_svc.SessionService,
+        governance: *governance_svc.GovernanceService,
         cfg: AiConfig,
         refs: SkillsRefs,
     ) !AiService {
         var self = AiService{
             .allocator = allocator,
             .io = io,
-            .store = store,
+            .providers = providers,
+            .sessions = sessions,
+            .governance = governance,
             .cfg = cfg,
-            .http = zmodu.http.HttpClient.init(allocator, io, 4, 30_000),
             .registry = ai.SkillRegistry.init(allocator, io),
             .agent_metrics = .{},
             .bulkhead = try zmodu.Bulkhead.init(allocator, "ai-chat", 4, 16),
@@ -162,110 +160,77 @@ pub const AiService = struct {
 
     pub fn deinit(self: *AiService) void {
         self.registry.deinit();
-        self.http.deinit();
         self.bulkhead.deinit();
         self.breaker.deinit();
     }
 
-    // ── Key encryption ─────────────────────────────────────────────────────
-
-    const KeyLen = 32;
-    const NonceLen = 12;
-    const TagLen = 16;
-
-    /// AES-256-GCM over the key secret's SHA-256 digest. Output layout:
-    /// `nonce || tag || ciphertext` (base64). Returns error.MissingKeySecret
-    /// when no master key is configured.
     pub fn encryptKeys(self: *AiService, allocator: std.mem.Allocator, plain: []const u8) ![]u8 {
-        if (self.cfg.key_secret.len == 0) return error.MissingKeySecret;
-        var key: [KeyLen]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(self.cfg.key_secret, &key, .{});
-
-        var nonce: [NonceLen]u8 = undefined;
-        try std.Io.randomSecure(self.io, &nonce);
-        const tag_len = TagLen;
-        const raw_len = NonceLen + tag_len + plain.len;
-        const raw = try allocator.alloc(u8, raw_len);
-        errdefer allocator.free(raw);
-        std.crypto.aead.aes_gcm.Aes256Gcm.encrypt(raw[NonceLen + tag_len ..], raw[NonceLen..][0..tag_len], plain, "", nonce, key);
-        @memcpy(raw[0..NonceLen], &nonce);
-
-        const b64 = std.base64.standard.Encoder.calcSize(raw.len);
-        const out = try allocator.alloc(u8, b64);
-        defer allocator.free(raw);
-        _ = std.base64.standard.Encoder.encode(out, raw);
-        return out;
+        return self.providers.encryptKeys(allocator, plain);
     }
 
-    /// Reverse of `encryptKeys`. Returns error.AuthenticationFailed on
-    /// tampering/wrong secret, error.MissingKeySecret when no master key set.
     pub fn decryptKeys(self: *AiService, allocator: std.mem.Allocator, cipher_b64: []const u8) ![]u8 {
-        if (self.cfg.key_secret.len == 0) return error.MissingKeySecret;
-        var key: [KeyLen]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(self.cfg.key_secret, &key, .{});
-
-        const raw_len = std.base64.standard.Decoder.calcSizeForSlice(cipher_b64) catch return error.InvalidCipher;
-        const raw = try allocator.alloc(u8, raw_len);
-        defer allocator.free(raw);
-        _ = std.base64.standard.Decoder.decode(raw, cipher_b64) catch return error.InvalidCipher;
-        if (raw.len < NonceLen + TagLen) return error.InvalidCipher;
-
-        const nonce: [NonceLen]u8 = raw[0..NonceLen].*;
-        const tag: [TagLen]u8 = raw[NonceLen..][0..TagLen].*;
-        const out = try allocator.alloc(u8, raw.len - NonceLen - TagLen);
-        errdefer allocator.free(out);
-        std.crypto.aead.aes_gcm.Aes256Gcm.decrypt(out, raw[NonceLen + TagLen ..], tag, "", nonce, key) catch return error.AuthenticationFailed;
-        return out;
+        return self.providers.decryptKeys(allocator, cipher_b64);
     }
 
-    // ── Provider resolution ────────────────────────────────────────────────
+    pub fn listProviders(self: *AiService, page: usize, page_size: usize) !ProviderListResult {
+        return self.providers.listProviders(page, page_size);
+    }
 
-    /// Resolve the first enabled provider + decrypt its first key. Caller
-    /// owns `keys_json` (the decrypted JSON array) and must free it after the
-    /// provider is used; `endpoint`/`model` borrow from `row` (caller-owned).
-    pub fn resolveProvider(self: *AiService, allocator: std.mem.Allocator) !?struct {
-        row: ProviderRow,
-        keys_json: []u8,
-        key: []const u8,
-        model: []const u8,
-    } {
-        var list = try self.store.listProviders(1, 100);
-        defer list.free(allocator);
-        var chosen: ?ProviderRow = null;
-        for (list.items) |r| {
-            if (r.enabled) {
-                chosen = r;
-                break;
-            }
-        }
-        const row = chosen orelse return null;
-        errdefer row.free(allocator);
+    pub fn getProvider(self: *AiService, id: i64) !?ProviderRow {
+        return self.providers.getProvider(id);
+    }
 
-        const keys_json = try self.decryptKeys(allocator, row.api_keys_encrypted);
-        errdefer allocator.free(keys_json);
-        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, keys_json, .{});
-        defer parsed.deinit();
-        const keys_arr = parsed.value.array.items;
-        if (keys_arr.len == 0) return error.EmptyApiKeys;
+    pub fn createProvider(self: *AiService, allocator: std.mem.Allocator, name: []const u8, endpoint: []const u8, api_keys: []const u8, models: []const u8, fallback_providers: []const u8, enabled: bool) !i64 {
+        return self.providers.createProvider(allocator, name, endpoint, api_keys, models, fallback_providers, enabled);
+    }
 
-        var model: []const u8 = "";
-        var it = std.mem.splitScalar(u8, row.models, ',');
-        while (it.next()) |m| {
-            if (m.len > 0) {
-                model = m;
-                break;
-            }
-        }
-        // `.key` 必须复制:parseFromSlice 的字符串在含转义字符时由 arena
-        // 持有,`parsed.deinit()` 后即悬垂;始终 dupe 一份由调用方管理。
-        const key = try allocator.dupe(u8, keys_arr[0].string);
-        errdefer allocator.free(key);
-        return .{
-            .row = row,
-            .keys_json = keys_json,
-            .key = key,
-            .model = model,
-        };
+    pub fn updateProvider(self: *AiService, allocator: std.mem.Allocator, id: i64, name: ?[]const u8, endpoint: ?[]const u8, api_keys: ?[]const u8, models: ?[]const u8, fallback_providers: ?[]const u8, enabled: ?bool) !void {
+        return self.providers.updateProvider(allocator, id, name, endpoint, api_keys, models, fallback_providers, enabled);
+    }
+
+    pub fn deleteProvider(self: *AiService, id: i64) !void {
+        return self.providers.deleteProvider(id);
+    }
+
+    pub fn checkProvider(self: *AiService, allocator: std.mem.Allocator, id: i64) ![]const u8 {
+        return self.providers.checkProvider(allocator, id);
+    }
+
+    pub fn listSessions(self: *AiService, user_id: i64, tenant_id: i64, page: usize, page_size: usize) !SessionListResult {
+        return self.sessions.listSessions(user_id, tenant_id, page, page_size);
+    }
+
+    pub fn createSession(self: *AiService, user_id: i64, tenant_id: i64, title: []const u8) !i64 {
+        const now = zmodu.time.wallClockSeconds(self.io);
+        return self.sessions.createSession(user_id, tenant_id, title, now);
+    }
+
+    pub fn getSession(self: *AiService, id: i64, user_id: i64, tenant_id: i64) !?SessionRow {
+        return self.sessions.getSession(id, user_id, tenant_id);
+    }
+
+    pub fn listMessages(self: *AiService, session_id: i64) !MessageListResult {
+        return self.sessions.listMessages(session_id);
+    }
+
+    pub fn addMessage(self: *AiService, session_id: i64, role: []const u8, content: []const u8, reasoning: []const u8, now: i64) !i64 {
+        return self.sessions.addMessage(session_id, role, content, reasoning, now);
+    }
+
+    pub fn touchSession(self: *AiService, id: i64, user_id: i64, tenant_id: i64, now: i64) !void {
+        return self.sessions.touchSession(id, user_id, tenant_id, now);
+    }
+
+    pub fn deleteSession(self: *AiService, id: i64, user_id: i64, tenant_id: i64) !bool {
+        return self.sessions.deleteSession(id, user_id, tenant_id);
+    }
+
+    pub fn listApprovals(self: *AiService, status: ?[]const u8, page: usize, page_size: usize) !ApprovalListResult {
+        return self.governance.listApprovals(status, page, page_size);
+    }
+
+    pub fn listRuns(self: *AiService, user_id: ?i64, page: usize, page_size: usize) !RunListResult {
+        return self.governance.listRuns(user_id, page, page_size);
     }
 
     // ── Skills ─────────────────────────────────────────────────────────────
@@ -323,12 +288,9 @@ pub const AiService = struct {
     }
 
     fn refsOf(ctx: *ai.SkillContext) !*SkillsRefs {
-        // userdata is the SkillsRefs pointer stored when the skill runs.
         return @ptrCast(@alignCast(ctx.userdata orelse return error.MissingSkillContext)); // audit: ignore b21
     }
 
-    /// 安全读取对象字段:存在但类型不符返回 error.InvalidArgs
-    /// (LLM 经 prompt 注入可能传任意 JSON 类型,禁止直接访问 tag)。
     fn objString(args: std.json.Value, key: []const u8) ?[]const u8 {
         const v = args.object.get(key) orelse return null;
         return if (v == .string) v.string else null;
@@ -337,13 +299,6 @@ pub const AiService = struct {
     fn objInt(args: std.json.Value, key: []const u8) ?i64 {
         const v = args.object.get(key) orelse return null;
         return if (v == .integer) v.integer else null;
-    }
-
-    fn jsonOk(allocator: std.mem.Allocator, obj: std.json.ObjectMap) anyerror!std.json.Value {
-        const key = try allocator.dupe(u8, "ok");
-        errdefer allocator.free(key);
-        try obj.put(allocator, key, .{ .boolean = true });
-        return .{ .object = obj };
     }
 
     fn skillUserSearch(ctx: *ai.SkillContext, args: std.json.Value) anyerror!std.json.Value {
@@ -429,26 +384,23 @@ pub const AiService = struct {
     }
 
     /// Write skill: enqueue a human approval instead of executing directly.
-    /// The admin approve endpoint performs the actual send.
     fn skillNotifySend(ctx: *ai.SkillContext, args: std.json.Value) anyerror!std.json.Value {
         try ctx.checkDeadline();
         const refs = try refsOf(ctx);
         if (objInt(args, "user_id") == null) return error.InvalidArgs;
         if (objString(args, "title") == null) return error.InvalidArgs;
         if (objString(args, "body") == null) return error.InvalidArgs;
-        _ = objString(args, "kind"); // 可选,类型错也拒绝
         const kind = objString(args, "kind");
         if (kind) |k| {
             if (!std.mem.eql(u8, k, "info") and !std.mem.eql(u8, k, "success") and !std.mem.eql(u8, k, "warning") and !std.mem.eql(u8, k, "error")) return error.InvalidArgs;
         }
 
-        // Serialize the args back to JSON for the approval record.
         const args_json = try std.json.Stringify.valueAlloc(ctx.allocator, args, .{});
-        errdefer ctx.allocator.free(args_json);
+        defer ctx.allocator.free(args_json);
         const session_id = ctx.run_id orelse "0";
         const sid = std.fmt.parseInt(i64, session_id, 10) catch 0;
         const now_sec = @divTrunc(zmodu.time.monotonicNowMilliseconds(), 1000);
-        const approval_id = try refs.ai_store.createApproval(sid, ctx.user_id orelse 0, "zenaipa.notify.send", args_json, now_sec);
+        const approval_id = try refs.governance.createApproval(sid, ctx.user_id orelse 0, "zenaipa.notify.send", args_json, now_sec);
 
         var obj = std.json.ObjectMap{};
         try obj.put(ctx.allocator, try ctx.allocator.dupe(u8, "status"), .{ .string = try ctx.allocator.dupe(u8, "pending_approval") });
@@ -459,10 +411,6 @@ pub const AiService = struct {
 
     // ── Chat ───────────────────────────────────────────────────────────────
 
-    /// Run one agent turn: quota check → provider resolve → Agent run →
-    /// persist run audit. Returns the assistant answer (caller-owned).
-    /// `on_delta`/`delta_ctx`(可选):挂到 Agent hooks.on_delta 旁路推送流式增量
-    /// (SSE 模式);为 null 时与原先完全一致(一次性返回)。
     pub fn chat(
         self: *AiService,
         allocator: std.mem.Allocator,
@@ -474,7 +422,7 @@ pub const AiService = struct {
         delta_ctx: ?*anyopaque,
     ) !ChatOutcome {
         const now = zmodu.time.wallClockSeconds(self.io);
-        const used = try self.store.runCountForUser(user_id, now - 24 * 3600);
+        const used = try self.governance.runCountForUser(user_id, now - 24 * 3600);
         if (used >= self.cfg.daily_run_limit) return error.QuotaExceeded;
 
         if (!self.bulkhead.tryAcquire()) return error.AiBusy;
@@ -486,13 +434,12 @@ pub const AiService = struct {
             if (row.admin) permissions = &.{PERM_ADMIN};
         }
 
-        const resolved = (try self.resolveProvider(allocator)) orelse return error.NoAiProvider;
+        const resolved = (try self.providers.resolveProvider(allocator)) orelse return error.NoAiProvider;
         defer {
             resolved.row.free(allocator);
             allocator.free(resolved.keys_json);
             allocator.free(resolved.key);
         }
-        // 出站前二次校验(写入口之外的最后防线,防历史行/直写库绕过)。
         if (!url_guard.isAcceptableOutboundUrl(resolved.row.endpoint)) {
             std.log.err("[ai] 拒绝出站:provider #{d} endpoint 未通过 SSRF 基线校验", .{resolved.row.id});
             return error.EndpointNotAllowed;
@@ -500,7 +447,7 @@ pub const AiService = struct {
 
         var provider = ai.AiProvider{
             .allocator = allocator,
-            .http = &self.http,
+            .http = &self.providers.http,
             .endpoint = resolved.row.endpoint,
             .api_key = resolved.key,
             .model = resolved.model,
@@ -517,9 +464,6 @@ pub const AiService = struct {
         };
         defer allocator.free(skill_ctx.run_id.?);
 
-        // zmodu v0.15.17:AgentMetrics.toStats() 运行前累计快照——与运行后快照
-        // 相减得到本次 run 的用量增量(避免逐字段 .load(.monotonic) 与 {d} 传 atomic 的编译错误)。
-        // run 起点与 before 用同一次快照,消除并发写回下的不一致窗口。
         const start_metrics = self.currentAgentMetrics();
         const agent_stats_before = start_metrics.toStats();
 
@@ -533,7 +477,6 @@ pub const AiService = struct {
             .hooks = .{ .ctx = delta_ctx, .on_delta = on_delta },
         };
 
-        // 熔断保护:连续失败后快速失败(callWithContext 经 ctx 传状态,无闭包捕获)。
         const RunCtx = struct {
             agent: *ai.Agent,
             allocator: std.mem.Allocator,
@@ -551,7 +494,6 @@ pub const AiService = struct {
         };
         const br = self.breaker.callWithContext(&run_ctx, struct {
             fn op(c: ?*anyopaque) anyerror!void {
-                // c is the stack RunCtx passed to callWithContext.
                 const r: *RunCtx = @ptrCast(@alignCast(c.?)); // audit: ignore b21
                 r.result = r.agent.run(r.allocator, r.prompt, r.skill_ctx, r.max_steps) catch return;
             }
@@ -560,13 +502,11 @@ pub const AiService = struct {
         switch (br) {
             .circuit_open => return error.AiCircuitOpen,
             .failure => |e| {
-                // 失败也记录部分用量(agent.metrics 为累计快照起步,差值即本次增量),
-                // 并同样原子累加进累计器,与成功路径语义一致。
                 const f_stats = agent.metrics.toStats();
                 const f_prov = provider.metrics.toStats();
                 const fd = usageDelta(agent_stats_before, f_stats);
                 self.addAgentMetrics(fd);
-                _ = self.store.createRun(session_id, user_id, tenant_id, "chat", prompt, "", @intCast(f_prov.total_prompt_tokens), @intCast(f_prov.total_completion_tokens), @intCast(fd.steps), @intCast(fd.tool_calls), @intCast(fd.tool_errors), "error", @errorName(e), now) catch |rerr| {
+                _ = self.governance.createRun(session_id, user_id, tenant_id, "chat", prompt, "", @intCast(f_prov.total_prompt_tokens), @intCast(f_prov.total_completion_tokens), @intCast(fd.steps), @intCast(fd.tool_calls), @intCast(fd.tool_errors), "error", @errorName(e), now) catch |rerr| {
                     std.log.err("[ai] 失败 run 落库失败: {s}", .{@errorName(rerr)});
                 };
                 return e;
@@ -574,13 +514,11 @@ pub const AiService = struct {
             .success => result = run_ctx.result orelse return error.AiRunFailed,
         }
         defer result.deinit(allocator);
-        // 本次 run 用量:Agent 快照差值(本地拷贝,无锁)+ provider(本次新建)tokens;
-        // 逐字段 fetchAdd 原子累加,并发 chat 不丢增量(不用整 struct 覆盖写回)。
         const d = usageDelta(agent_stats_before, agent.metrics.toStats());
         self.addAgentMetrics(d);
         const provider_stats = provider.metrics.toStats();
         const status: []const u8 = if (result.budget_exhausted) "budget" else "ok";
-        _ = try self.store.createRun(session_id, user_id, tenant_id, "chat", prompt, result.model, @intCast(provider_stats.total_prompt_tokens), @intCast(provider_stats.total_completion_tokens), @intCast(d.steps), @intCast(d.tool_calls), @intCast(d.tool_errors), status, "", now);
+        _ = try self.governance.createRun(session_id, user_id, tenant_id, "chat", prompt, result.model, @intCast(provider_stats.total_prompt_tokens), @intCast(provider_stats.total_completion_tokens), @intCast(d.steps), @intCast(d.tool_calls), @intCast(d.tool_errors), status, "", now);
         const answer = try allocator.dupe(u8, result.answer);
         const reasoning = try allocator.dupe(u8, result.reasoning);
         return .{ .answer = answer, .reasoning = reasoning, .budget_exhausted = result.budget_exhausted };
@@ -588,7 +526,6 @@ pub const AiService = struct {
 
     // ── Workflow ───────────────────────────────────────────────────────────
 
-    /// 平台健康工作流:任务统计 + 租户列表两个只读技能编排(无 LLM 步骤)。
     pub fn runHealthWorkflow(self: *AiService, allocator: std.mem.Allocator, user_id: i64, tenant_id: i64) !ai.workflow.WorkflowResult {
         var workflow = ai.workflow.Workflow.init(&self.registry, &.{
             .{ .name = "task_stats", .kind = .{ .skill = .{ .name = "zenaipa.task.stats", .args = .{ .object = .{} } } } },
@@ -604,71 +541,26 @@ pub const AiService = struct {
         return workflow.run(allocator, &skill_ctx);
     }
 
-    // ── Provider health check ──────────────────────────────────────────────
-
-    /// 向 Provider 发送一次最小 chat 请求(max_tokens=1)验证连通性。
-    /// 返回 "ok" 或 error(调用方转成 502 + 错误信息)。
-    pub fn checkProvider(self: *AiService, allocator: std.mem.Allocator, id: i64) ![]const u8 {
-        const row_opt = try self.store.getProvider(id);
-        const row = row_opt orelse return error.ProviderNotFound;
-        defer row.free(allocator);
-        if (!row.enabled) return error.ProviderDisabled;
-        if (row.api_keys_encrypted.len == 0) return error.EmptyApiKeys;
-        // 出站前二次校验(写入口之外的最后防线,防历史行/直写库绕过)。
-        if (!url_guard.isAcceptableOutboundUrl(row.endpoint)) {
-            std.log.err("[ai] 拒绝连通性检查:provider #{d} endpoint 未通过 SSRF 基线校验", .{row.id});
-            return error.EndpointNotAllowed;
-        }
-
-        const keys_json = try self.decryptKeys(allocator, row.api_keys_encrypted);
-        defer allocator.free(keys_json);
-        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, keys_json, .{});
-        defer parsed.deinit();
-        if (parsed.value.array.items.len == 0) return error.EmptyApiKeys;
-
-        var model: []const u8 = "";
-        var it = std.mem.splitScalar(u8, row.models, ',');
-        while (it.next()) |m| {
-            if (m.len > 0) {
-                model = m;
-                break;
-            }
-        }
-        if (model.len == 0) return error.EmptyModel;
-
-        var provider = ai.AiProvider{
-            .allocator = allocator,
-            .http = &self.http,
-            .endpoint = row.endpoint,
-            .api_key = parsed.value.array.items[0].string,
-            .model = model,
-        };
-        var resp = provider.chat(&.{.{ .role = "user", .content = "ping" }}) catch |err| return err;
-        defer provider.freeResponse(&resp);
-        return "ok";
-    }
-
     // ── Quota / approvals ──────────────────────────────────────────────────
 
     pub fn runCountToday(self: *AiService, user_id: i64) !i64 {
         const now = zmodu.time.wallClockSeconds(self.io);
-        return self.store.runCountForUser(user_id, now - 24 * 3600);
+        return self.governance.runCountForUser(user_id, now - 24 * 3600);
     }
 
     /// Approve a pending approval. For `zenaipa.notify.send` this performs
     /// the actual notification. Returns false when already resolved.
     pub fn approve(self: *AiService, allocator: std.mem.Allocator, id: i64, approved_by: i64, do_approve: bool) !bool {
-        const row_opt = try self.store.getApproval(id);
+        const row_opt = try self.governance.getApproval(id);
         const row = row_opt orelse return false;
         defer row.free(allocator);
         if (!std.mem.eql(u8, row.status, "pending")) return false;
 
         const now = zmodu.time.wallClockSeconds(self.io);
         const new_status: []const u8 = if (do_approve) "approved" else "rejected";
-        const affected = try self.store.resolveApproval(id, new_status, approved_by, now);
-        if (affected == 0) return false; // 并发下已被他人处理
+        const affected = try self.governance.resolveApproval(id, new_status, approved_by, now);
+        if (affected == 0) return false;
 
-        // 审批处置写入平台审计日志(合规)。
         var detail_buf: [160]u8 = undefined;
         const detail = try std.fmt.bufPrint(&detail_buf, "AI 审批 {s}: {s} #{d}", .{ if (do_approve) "批准" else "拒绝", row.skill_name, id });
         self.refs.audit_svc.log(approved_by, "", "ai.approval", "ai_approval", id, detail, "", true, 0);
@@ -676,13 +568,10 @@ pub const AiService = struct {
         if (do_approve and std.mem.eql(u8, row.skill_name, "zenaipa.notify.send")) {
             const parsed = try std.json.parseFromSlice(std.json.Value, allocator, row.args, .{});
             defer parsed.deinit();
-            const o = parsed.value.object;
             const uid = objInt(parsed.value, "user_id") orelse return error.InvalidArgs;
             const title = objString(parsed.value, "title") orelse return error.InvalidArgs;
             const body = objString(parsed.value, "body") orelse return error.InvalidArgs;
             const kind = objString(parsed.value, "kind") orelse "info";
-            _ = o;
-            // 目标用户必须存在,避免 uid=0 幽灵通知。
             const target = (try self.refs.user_svc.getUserById(uid)) orelse return error.UserNotFound;
             defer self.refs.user_svc.freeUserRow(target);
             _ = try self.refs.notify_svc.notify(uid, title, body, kind);

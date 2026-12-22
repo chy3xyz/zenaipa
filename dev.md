@@ -15,7 +15,8 @@ zig build test          # 单元测试（内存 SQLite）
 zig build lint-size     # 行数门禁（≤1800 行/文件）
 zig build lint-fmt      # zig fmt --check
 scripts/run_e2e.sh      # 真实进程冒烟 + 关机 panic/泄漏门禁（先 zig build）
-zmodu doctor            # 模块图与跨模块公开面
+zmodu ci                # build、fmt、verify、audit、deadcode、doctor、harden
+zmodu doctor            # 模块图、跨模块公开面与子域
 zmodu harden            # 鉴权安装、租户来源、熵、生产接线
 zmodu audit             # SQL / 分层 / b 规则
 zig build -Ddb=sqlite,postgres,mysql   # 需要 MySQL 驱动时（默认不含 mysql）

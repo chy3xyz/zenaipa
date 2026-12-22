@@ -6,8 +6,6 @@
 //! and runs jobs at fixed intervals (cron semantics for our single-writer
 //! constraint). For CPU-only jobs, prefer `zmodu.cron.Scheduler`.
 
-const std = @import("std");
-
 pub const ScheduledJob = struct {
     name: []const u8,
     interval_seconds: i64,
