@@ -299,8 +299,8 @@ try tx.commit();
     `api.zig` / `model.zig` / `events.zig`,并写入 `dependencies`。
     `is_internal` 模块不能被依赖。鉴权在 `main` 安装
     `jwtAuthFromCatalogWithPermissions`,公开路由标 `.auth = .public`。
-    handler 签名是 `fn (ctx, self: *State)`。交付前跑 `zmodu doctor` 与
-    `zmodu harden`;
+    handler 签名是 `fn (ctx, self: *State)`。交付前跑 `zmodu ci`
+    （含 doctor、harden、audit、deadcode）;
   - v0.16–v0.20 新增运行时底座(worker 监督/扇出、SagaOrchestrator
     崩溃续跑、ClusterView、架构引擎编译期图检查)——与本项目
     自建 task 队列定位重叠,按需单独评估,不在适配范围。
@@ -310,7 +310,8 @@ try tx.commit();
 ## 4. 多租户与安全规范
 
 - **tenant_id 贯穿数据层**:所有租户数据表带 `tenant_id` 列;查询/写入
-  谓词强制带 `tenant_idEQ`。公开注册固定进入默认租户(租户指定仅走认证的
+  谓词强制带 `tenant_idEQ`。用户自己的 AI 会话列表、读取、更新和删除同时
+  带 JWT 的 `user_id` 与 `tenant_id`。公开注册固定进入默认租户(租户指定仅走认证的
   管理端 `/users` 接口)——不要信任客户端 `X-Tenant-ID` 头。
 - **JWT 凭证版本**:改密/踢下线通过 `bumpTokenVersion` 原子递增
   `token_version`;新增「逐请求校验 ver」的接口沿用
@@ -417,8 +418,9 @@ try tx.commit();
   'git+https://github.com/chy3xyz/<repo>?ref=vX.Y.Z#<commit>'`(或临时去掉
   `.hash` 跑一次 `zig build`,按提示的 Suggested hash 回填),跑全量测试后同步
   文档版本口径。本地联调上游改动时再临时换回 `.path = "../../zig_ws/<repo>"`。
-- CI(.github/workflows/ci.yml)在 push main / PR 时跑后端 fmt + build +
-  test(依赖由 Zig 按 hash 拉取),以及前端 typecheck + build;发版前保证 CI 绿。
+- CI(.github/workflows/ci.yml)在 push main / PR 时跑后端 fmt、行数、
+  build、test 和 `zmodu ci`(依赖由 Zig 按 hash 拉取),以及前端 typecheck + build;
+  发版前保证 CI 绿。
 - 发版流程:更新 `CHANGELOG.md` → bump `build.zig.zon` version →
   `chore(release): vX.Y.Z` 提交 → `git tag vX.Y.Z` → push → 
   `gh release create`(notes 取 CHANGELOG)。

@@ -12,7 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ai` 模块拆成子域**：`provider` 拥有 `AiProvider`，`session` 拥有
   `AiSession` 与 `AiMessage`，`governance` 拥有 `AiApproval` 与 `AiRun`。
   聊天、技能和工作流留在模块根组合层，只通过各子域的 `service.zig` 访问。
-  HTTP 路径与行为不变。
+  HTTP 路径不变。会话的列表、读取、更新和删除同时按 JWT 租户过滤；
+  删除不存在或不属于当前租户的会话返回 404。
+
+- **分层与门禁**：用户踢下线改走 `UserService.bumpTokenVersion`，API 不再
+  碰 store。`user` / `auth` / `task` 的 HTTP 层用服务上的 allocator 释放行。
+  CI 改为跑 `zmodu ci`（含 deadcode）。
 
 - **zmodu v0.43.19 → v0.43.21**（git tag + content-hash pin）。HTTP 改为
   `pub const routes` + `mountAll`，鉴权改为 catalog JWT

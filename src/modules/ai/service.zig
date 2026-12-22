@@ -196,8 +196,8 @@ pub const AiService = struct {
         return self.providers.checkProvider(allocator, id);
     }
 
-    pub fn listSessions(self: *AiService, user_id: i64, page: usize, page_size: usize) !SessionListResult {
-        return self.sessions.listSessions(user_id, page, page_size);
+    pub fn listSessions(self: *AiService, user_id: i64, tenant_id: i64, page: usize, page_size: usize) !SessionListResult {
+        return self.sessions.listSessions(user_id, tenant_id, page, page_size);
     }
 
     pub fn createSession(self: *AiService, user_id: i64, tenant_id: i64, title: []const u8) !i64 {
@@ -205,8 +205,8 @@ pub const AiService = struct {
         return self.sessions.createSession(user_id, tenant_id, title, now);
     }
 
-    pub fn getSession(self: *AiService, id: i64, user_id: i64) !?SessionRow {
-        return self.sessions.getSession(id, user_id);
+    pub fn getSession(self: *AiService, id: i64, user_id: i64, tenant_id: i64) !?SessionRow {
+        return self.sessions.getSession(id, user_id, tenant_id);
     }
 
     pub fn listMessages(self: *AiService, session_id: i64) !MessageListResult {
@@ -217,12 +217,12 @@ pub const AiService = struct {
         return self.sessions.addMessage(session_id, role, content, reasoning, now);
     }
 
-    pub fn touchSession(self: *AiService, id: i64, now: i64) !void {
-        return self.sessions.touchSession(id, now);
+    pub fn touchSession(self: *AiService, id: i64, user_id: i64, tenant_id: i64, now: i64) !void {
+        return self.sessions.touchSession(id, user_id, tenant_id, now);
     }
 
-    pub fn deleteSession(self: *AiService, id: i64, user_id: i64) !bool {
-        return self.sessions.deleteSession(id, user_id);
+    pub fn deleteSession(self: *AiService, id: i64, user_id: i64, tenant_id: i64) !bool {
+        return self.sessions.deleteSession(id, user_id, tenant_id);
     }
 
     pub fn listApprovals(self: *AiService, status: ?[]const u8, page: usize, page_size: usize) !ApprovalListResult {

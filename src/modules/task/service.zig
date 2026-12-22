@@ -15,11 +15,12 @@ pub const StatusCounts = persist.StatusCounts;
 
 pub const TaskService = struct {
     store: *persist.TaskStore,
+    allocator: std.mem.Allocator,
     io: std.Io,
     max_attempts: i64,
 
     pub fn init(store: *persist.TaskStore, io: std.Io, max_attempts: i64) TaskService {
-        return .{ .store = store, .io = io, .max_attempts = max_attempts };
+        return .{ .store = store, .allocator = store.allocator, .io = io, .max_attempts = max_attempts };
     }
 
     /// Enqueue a task for immediate or delayed execution. Returns the new id.

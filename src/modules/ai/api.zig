@@ -254,16 +254,6 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的 Provider ID");
                 return;
             };
-            const cur_opt = self.svc.getProvider(id) catch {
-                try ctx.sendErrorResponse(500, 500, "服务器错误");
-                return;
-            };
-            const cur = cur_opt orelse {
-                try ctx.sendErrorResponse(404, 404, "Provider 不存在");
-                return;
-            };
-            defer cur.free(self.svc.allocator);
-
             const req = ctx.bindJsonLoose(UpdateProviderReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -332,7 +322,8 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 return;
             };
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
-            var result = self.svc.listSessions(uid, params.page, params.page_size) catch |err| {
+            const tenant_id = mw.authTenantId(ctx) orelse 1;
+            var result = self.svc.listSessions(uid, tenant_id, params.page, params.page_size) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
@@ -366,7 +357,8 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            const session = (self.svc.getSession(sid, uid) catch null) orelse {
+            const tenant_id = mw.authTenantId(ctx) orelse 1;
+            const session = (self.svc.getSession(sid, uid, tenant_id) catch null) orelse {
                 try ctx.sendErrorResponse(404, 404, "会话不存在");
                 return;
             };
@@ -390,7 +382,8 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            const session = (self.svc.getSession(sid, uid) catch null) orelse {
+            const tenant_id = mw.authTenantId(ctx) orelse 1;
+            const session = (self.svc.getSession(sid, uid, tenant_id) catch null) orelse {
                 try ctx.sendErrorResponse(404, 404, "会话不存在");
                 return;
             };
@@ -471,7 +464,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             _ = self.svc.addMessage(sid, "assistant", outcome.answer, outcome.reasoning, now) catch |err| {
                 std.log.err("[ai] persist assistant message failed: {s}", .{@errorName(err)});
             };
-            _ = self.svc.touchSession(sid, now) catch |err| {
+            _ = self.svc.touchSession(sid, uid, tenant_id, now) catch |err| {
                 std.log.warn("[ai] touch session failed: {s}", .{@errorName(err)});
             };
             try ctx.jsonStruct(200, .{
@@ -494,11 +487,16 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(400, 400, "无效的会话 ID");
                 return;
             };
-            _ = self.svc.deleteSession(sid, uid) catch |err| {
+            const tenant_id = mw.authTenantId(ctx) orelse 1;
+            const removed = self.svc.deleteSession(sid, uid, tenant_id) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
+            if (!removed) {
+                try ctx.sendErrorResponse(404, 404, "会话不存在");
+                return;
+            }
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = null });
         }
 

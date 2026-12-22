@@ -81,7 +81,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return null;
             };
-            defer row.free(self.svc.store.allocator);
+            defer row.free(self.svc.allocator);
             if (!row.admin) {
                 try ctx.sendErrorResponse(403, 403, "需要管理员权限");
                 return null;
@@ -111,7 +111,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
                 return;
             };
-            defer result.free(self.svc.store.allocator);
+            defer result.free(self.svc.allocator);
 
             const dtos = try zmodu.http.Extract.toDtoList(ctx.allocator, result.items, TaskDto, toDto);
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
@@ -133,7 +133,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
                 try ctx.sendErrorResponse(404, 404, "任务不存在");
                 return;
             };
-            defer row.free(self.svc.store.allocator);
+            defer row.free(self.svc.allocator);
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = toDto(row) });
         }
 

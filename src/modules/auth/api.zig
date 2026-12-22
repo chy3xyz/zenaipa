@@ -40,8 +40,6 @@ const VerifyEmailReq = struct {
     token: []const u8,
 };
 
-const SendVerificationReq = struct {};
-
 const UpdateProfileReq = struct {
     name: ?[]const u8 = null,
     email: ?[]const u8 = null,
@@ -258,7 +256,7 @@ pub fn AuthApi(comptime Service: type) type {
                 try ctx.sendErrorResponse(401, 401, "用户不存在");
                 return;
             };
-            defer row.free(self.svc.store.allocator);
+            defer row.free(self.svc.allocator);
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = toDto(row) });
         }
 
@@ -279,7 +277,7 @@ pub fn AuthApi(comptime Service: type) type {
                 var link_buf: [1024]u8 = undefined;
                 const link = std.fmt.bufPrint(&link_buf, "{s}/reset-password?user_id={d}&token={s}", .{ self.app_host, raw.user_id, raw.raw }) catch return;
                 const rendered = (try self.templates.render("reset_password", .{ .link = link, .email = req.email })) orelse return;
-                defer rendered.free(self.svc.store.allocator);
+                defer rendered.free(self.svc.allocator);
                 const payload = jsonPayload(ctx.allocator, req.email, rendered.subject, rendered.body) catch return;
                 defer ctx.allocator.free(payload);
                 _ = self.task_svc.enqueue("mail.send", payload, 0, self.default_tenant_id) catch |err| {
@@ -389,7 +387,7 @@ pub fn AuthApi(comptime Service: type) type {
                 try ctx.sendErrorResponse(401, 401, "用户不存在");
                 return;
             };
-            defer cur.free(self.svc.store.allocator);
+            defer cur.free(self.svc.allocator);
 
             if (req.email) |new_email| {
                 const taken = self.svc.emailTakenByOther(ctx.allocator, uid, new_email) catch {
@@ -424,7 +422,7 @@ pub fn AuthApi(comptime Service: type) type {
                 try ctx.sendErrorResponse(500, 500, "服务器错误");
                 return;
             };
-            defer fresh.free(self.svc.store.allocator);
+            defer fresh.free(self.svc.allocator);
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = toDto(fresh) });
         }
 
@@ -475,12 +473,12 @@ pub fn AuthApi(comptime Service: type) type {
 
             const row_opt = self.svc.getUserById(user_id) catch return;
             const row = row_opt orelse return;
-            defer row.free(self.svc.store.allocator);
+            defer row.free(self.svc.allocator);
 
             var link_buf: [1024]u8 = undefined;
             const link = std.fmt.bufPrint(&link_buf, "{s}/verify-email?user_id={d}&token={s}", .{ self.app_host, user_id, raw.raw }) catch return;
             const rendered = (self.templates.render("verify_email", .{ .link = link, .email = row.email }) catch return) orelse return;
-            defer rendered.free(self.svc.store.allocator);
+            defer rendered.free(self.svc.allocator);
             const payload = jsonPayload(ctx.allocator, row.email, rendered.subject, rendered.body) catch return;
             defer ctx.allocator.free(payload);
             _ = self.task_svc.enqueue("mail.send", payload, 0, row.tenant_id) catch |err| {

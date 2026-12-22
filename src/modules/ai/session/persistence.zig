@@ -112,9 +112,13 @@ pub const SessionStore = struct {
         return row.id;
     }
 
-    pub fn listSessions(self: *SessionStore, user_id: i64, page: usize, page_size: usize) !SessionListResult {
+    pub fn listSessions(self: *SessionStore, user_id: i64, tenant_id: i64, page: usize, page_size: usize) !SessionListResult {
         const preds = self.client.ai_session.predicates;
-        var result = try crud.paginatedWithOptions(self.client.ai_session, .{preds.user_idEQ(.{ .int = user_id })}, .{ .sort_col = "updated_at", .desc = true }, page, page_size);
+        const filters = [_]zent.sql.Predicate{
+            preds.user_idEQ(.{ .int = user_id }),
+            preds.tenant_idEQ(.{ .int = tenant_id }),
+        };
+        var result = try crud.paginatedWithOptions(self.client.ai_session, &filters, .{ .sort_col = "updated_at", .desc = true }, page, page_size);
         defer result.deinit(infos, SessionInfo, self.allocator);
         var out = try self.allocator.alloc(SessionRow, result.items.items.len);
         var n: usize = 0;
@@ -129,12 +133,13 @@ pub const SessionStore = struct {
         return .{ .items = out, .total = result.total };
     }
 
-    pub fn getSession(self: *SessionStore, id: i64, user_id: i64) !?SessionRow {
+    pub fn getSession(self: *SessionStore, id: i64, user_id: i64, tenant_id: i64) !?SessionRow {
         const preds = self.client.ai_session.predicates;
         var q = self.client.ai_session.Query();
         defer q.deinit();
         _ = try q.Where(.{preds.idEQ(.{ .int = id })});
         _ = try q.Where(.{preds.user_idEQ(.{ .int = user_id })});
+        _ = try q.Where(.{preds.tenant_idEQ(.{ .int = tenant_id })});
         _ = q.Limit(1);
         var rows = try q.All();
         defer {
@@ -145,16 +150,18 @@ pub const SessionStore = struct {
         return try self.dupSession(rows.items[0]);
     }
 
-    pub fn touchSession(self: *SessionStore, id: i64, now: i64) !void {
+    pub fn touchSession(self: *SessionStore, id: i64, user_id: i64, tenant_id: i64, now: i64) !void {
         const preds = self.client.ai_session.predicates;
         var upd = self.client.ai_session.Update();
         defer upd.deinit();
         _ = try upd.setFieldValue("updated_at", now);
         _ = try upd.Where(.{preds.idEQ(.{ .int = id })});
+        _ = try upd.Where(.{preds.user_idEQ(.{ .int = user_id })});
+        _ = try upd.Where(.{preds.tenant_idEQ(.{ .int = tenant_id })});
         _ = try upd.Save();
     }
 
-    pub fn deleteSession(self: *SessionStore, id: i64, user_id: i64) !bool {
+    pub fn deleteSession(self: *SessionStore, id: i64, user_id: i64, tenant_id: i64) !bool {
         // 级联删除消息+会话:同一事务,避免中途失败产生孤儿数据。
         // 先删会话并校验 owner(0 行 → 非 owner/不存在 → 回滚返回 false,
         // 避免先删消息造成越权删除他人会话的消息)。
@@ -166,6 +173,7 @@ pub const SessionStore = struct {
             defer d.deinit();
             _ = try d.Where(.{preds.idEQ(.{ .int = id })});
             _ = try d.Where(.{preds.user_idEQ(.{ .int = user_id })});
+            _ = try d.Where(.{preds.tenant_idEQ(.{ .int = tenant_id })});
             const removed = try d.Exec();
             if (removed == 0) return false; // defer tx.deinit() → ROLLBACK
 

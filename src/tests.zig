@@ -880,11 +880,30 @@ test "ai: deleting a session cascades to its messages" {
     _ = try session_store.addMessage(sid, "user", "hi", "", 100);
     _ = try session_store.addMessage(sid, "assistant", "hello", "thinking", 110);
 
-    try std.testing.expect(try session_store.deleteSession(sid, 7));
+    try std.testing.expect(try session_store.deleteSession(sid, 7, 1));
     var msgs = try session_store.listMessages(sid);
     defer msgs.free(allocator);
     try std.testing.expectEqual(@as(i64, 0), msgs.total); // 消息已级联清除
-    try std.testing.expect((try session_store.getSession(sid, 7)) == null);
+    try std.testing.expect((try session_store.getSession(sid, 7, 1)) == null);
+}
+
+test "ai: session reads and deletes stay inside the caller tenant" {
+    const allocator = std.testing.allocator;
+    var env = try openMemory(allocator);
+    defer env.deinit();
+    var session_store = ai.persistence.SessionStore.init(allocator, env.client);
+
+    const sid = try session_store.createSession(7, 1, "租户会话", 100);
+    try std.testing.expect((try session_store.getSession(sid, 7, 2)) == null);
+    var other = try session_store.listSessions(7, 2, 1, 20);
+    defer other.free(allocator);
+    try std.testing.expectEqual(@as(i64, 0), other.total);
+    try std.testing.expect(!try session_store.deleteSession(sid, 7, 2));
+    const kept = (try session_store.getSession(sid, 7, 1)) orelse return error.TestUnexpectedResult;
+    defer kept.free(allocator);
+    var own = try session_store.listSessions(7, 1, 1, 20);
+    defer own.free(allocator);
+    try std.testing.expectEqual(@as(i64, 1), own.total);
 }
 
 test "ai: approval resolve writes audit log" {

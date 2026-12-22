@@ -83,6 +83,7 @@ fn verifyPasswordChecked(
 
 pub const UserService = struct {
     store: *persist.UserStore,
+    allocator: std.mem.Allocator,
     sec: *zmodu.security.AppSecurity,
     io: std.Io,
     password_token_expiration_seconds: i64,
@@ -97,11 +98,18 @@ pub const UserService = struct {
     ) UserService {
         return .{
             .store = store,
+            .allocator = store.allocator,
             .sec = sec,
             .io = io,
             .password_token_expiration_seconds = password_token_expiration_seconds,
             .verification_token_expiration_seconds = verification_token_expiration_seconds,
         };
+    }
+
+    /// 踢下线:递增凭证版本,使该用户已签发的 JWT 全部失效。
+    pub fn bumpTokenVersion(self: *UserService, id: i64) !void {
+        const now = zmodu.time.wallClockSeconds(self.io);
+        try self.store.bumpTokenVersion(id, now);
     }
 
     fn normalizeEmail(allocator: std.mem.Allocator, email: []const u8) ![]const u8 {
