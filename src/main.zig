@@ -13,6 +13,7 @@
 //!   headers, health/ready probes, runtime diagnostics.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zmodu = @import("zmodu");
 const zent = @import("zent");
 const build_info = @import("build_info");
@@ -36,6 +37,9 @@ const tenant = @import("modules/tenant/root.zig");
 const audit = @import("modules/audit/root.zig");
 const mail_template = @import("modules/mail_template/root.zig");
 const ai = @import("modules/ai/root.zig");
+
+/// Panic stderr includes the in-flight METHOD /path.
+pub const panic = zmodu.panicHook;
 
 /// Set by SIGINT/SIGTERM so the main thread can stop the server gracefully.
 const ShutdownFlag = struct {
@@ -87,7 +91,9 @@ fn jobAuditPrune(ctx: ?*anyopaque) void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const allocator = init.gpa;
+    // Debug keeps the leak-checking GPA so the e2e shutdown gate still sees
+    // leaked allocations. Release uses the SMP allocator under concurrent fibers.
+    const allocator = if (builtin.mode == .debug) init.gpa else std.heap.smp_allocator;
     const io = init.io;
 
     const cfg = config_mod.Config.fromEnv(init.environ_map);
@@ -196,10 +202,10 @@ pub fn main(init: std.process.Init) !void {
         .key_secret = cfg.ai_key_secret,
         .daily_run_limit = cfg.ai_daily_run_limit,
     }, .{
-        .user_store = &store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     });
@@ -278,19 +284,19 @@ pub fn main(init: std.process.Init) !void {
     var auth_api = auth.api.AuthApi(@TypeOf(user_svc)).init(&user_svc, cfg.app_host, &login_registry, &mailer, &task_svc, &notify_svc, &audit_svc, &template_svc, default_tenant_id);
     var task_api = task.api.TaskApi(@TypeOf(task_svc), @TypeOf(user_svc)).init(&task_svc, &user_svc, &audit_svc);
     var file_api = file.api.FileApi(@TypeOf(file_svc), @TypeOf(user_svc)).init(&file_svc, &user_svc, &audit_svc, default_tenant_id);
-    var notify_api = notify.api.NotificationApi(@TypeOf(notify_svc), @TypeOf(user_svc)).init(&notify_svc, &user_svc);
+    var notify_api = notify.api.NotificationApi(@TypeOf(notify_svc)).init(&notify_svc);
     var tenant_api = tenant.api.TenantApi(@TypeOf(tenant_svc), @TypeOf(user_svc)).init(&tenant_svc, &user_svc, &audit_svc);
-    var audit_api = audit.api.AuditApi(@TypeOf(audit_svc), @TypeOf(user_svc)).init(&audit_svc, &user_svc);
-    var mail_template_api = mail_template.api.MailTemplateApi(@TypeOf(template_svc), @TypeOf(user_svc)).init(&template_svc, &user_svc);
+    var audit_api = audit.api.AuditApi(@TypeOf(audit_svc)).init(&audit_svc);
+    var mail_template_api = mail_template.api.MailTemplateApi(@TypeOf(template_svc)).init(&template_svc);
+    @import("middleware/auth.zig").bindUserService(&user_svc);
     var ai_api = ai.api.AiApi(@TypeOf(ai_svc), @TypeOf(user_svc)).init(&ai_svc, &user_svc);
     var system_api = system.api.SystemApi(@TypeOf(cache), @TypeOf(task_svc)).init(
         &cache,
         &task_svc,
         &user_svc,
-        &store,
-        &file_store,
-        &notify_store,
-        &tenant_store,
+        &file_svc,
+        &notify_svc,
+        &tenant_svc,
         io,
         zmodu.time.wallClockSeconds(io),
         @tagName(kind),
@@ -298,6 +304,11 @@ pub fn main(init: std.process.Init) !void {
         cfg.mail_console,
         module_count,
     );
+
+    // Profile state must outlive the server: declare it first so `defer`
+    // runs server.deinit before profile.deinit.
+    var profile = zmodu.http.ProductionProfileState.init(allocator);
+    defer profile.deinit(allocator);
 
     var server = zmodu.http.Server.initWithConfig(io, allocator, .{
         .port = cfg.http_port,
@@ -313,6 +324,25 @@ pub fn main(init: std.process.Init) !void {
     const origins = try parseCorsOrigins(allocator, cfg.cors_origins);
     defer allocator.free(origins);
 
+    // Connection caps and deadlines come from the production profile.
+    // Custom metrics, DB readiness, multi-origin CORS and the access log stay
+    // on the existing middleware; the profile copies would duplicate them.
+    try zmodu.http.productionProfile(&server, .{
+        .max_connections = cfg.http_max_connections,
+        .over_limit_response = .unavailable,
+        .request_timeout_ms = cfg.http_request_timeout_ms,
+        .max_body_size = cfg.upload_max_bytes + 64 * 1024,
+        .prometheus = false,
+        .health = false,
+        .tracing = false,
+        .dashboard = false,
+        .http = .{
+            .security_basics = false,
+            .access_log = false,
+            .metrics = false,
+        },
+    }, &profile);
+
     var access_log = access_log_mod.AccessLog.init(allocator, 4096);
     defer access_log.deinit();
     var metrics = metrics_mod.Metrics.init(io);
@@ -322,23 +352,47 @@ pub fn main(init: std.process.Init) !void {
     try server.addMiddleware(access_log.middleware());
     try server.addMiddleware(try zmodu.http.http_middleware.cors(.{ .allow_origins = origins }));
 
-    // Runtime registration lives on Router.scope (Server.group was removed in
-    // zmodu v0.40.0); these routes stay outside the comptime catalog, the
-    // same contract the old RouteGroup had.
+    var catalog_slot = zmodu.http.CatalogSlot{};
+    defer catalog_slot.deinit();
+    const role_table = zmodu.security.RolePermissionTable{ .rows = &.{} };
+    try server.addMiddleware(try zmodu.http.jwtAuthFromCatalogWithPermissions(
+        &sec.module,
+        &catalog_slot,
+        try zmodu.http.catalogLoaderFromTable(&role_table),
+        .{ .skip_prefixes = &.{ "health", "api/v1/health", "metrics" } },
+    ));
+    try server.addMiddleware(try zmodu.http.permissionGateWith(&catalog_slot, .{ .mode = .rbac }));
+    try server.addMiddleware(@import("middleware/auth.zig").tokenVersionGuard(&sec, &user_svc));
+
     var app_state: void = {};
     var router = zmodu.http.Router(void).init(io, allocator, &server, &app_state);
     defer router.deinit();
-    var v1 = router.scope("/api/v1");
-    try auth_api.registerRoutes(&v1);
-    try user_api.registerRoutes(&v1);
-    try task_api.registerRoutes(&v1);
-    try file_api.registerRoutes(&v1);
-    try notify_api.registerRoutes(&v1);
-    try tenant_api.registerRoutes(&v1);
-    try audit_api.registerRoutes(&v1);
-    try mail_template_api.registerRoutes(&v1);
-    try ai_api.registerRoutes(&v1);
-    try system_api.registerRoutes(&v1);
+    comptime zmodu.http.assertNoDupes(.{
+        @TypeOf(auth_api),
+        @TypeOf(user_api),
+        @TypeOf(task_api),
+        @TypeOf(file_api),
+        @TypeOf(notify_api),
+        @TypeOf(tenant_api),
+        @TypeOf(audit_api),
+        @TypeOf(mail_template_api),
+        @TypeOf(ai_api),
+        @TypeOf(system_api),
+    });
+    var api = router.scope("");
+    try api.mountAll(.{
+        .{ .Mod = @TypeOf(auth_api), .state = &auth_api },
+        .{ .Mod = @TypeOf(user_api), .state = &user_api },
+        .{ .Mod = @TypeOf(task_api), .state = &task_api },
+        .{ .Mod = @TypeOf(file_api), .state = &file_api },
+        .{ .Mod = @TypeOf(notify_api), .state = &notify_api },
+        .{ .Mod = @TypeOf(tenant_api), .state = &tenant_api },
+        .{ .Mod = @TypeOf(audit_api), .state = &audit_api },
+        .{ .Mod = @TypeOf(mail_template_api), .state = &mail_template_api },
+        .{ .Mod = @TypeOf(ai_api), .state = &ai_api },
+        .{ .Mod = @TypeOf(system_api), .state = &system_api },
+    });
+    catalog_slot.set(try router.finish());
 
     // Health: liveness at the server root (probe convention) and readiness
     // under the API prefix (checks the data store).

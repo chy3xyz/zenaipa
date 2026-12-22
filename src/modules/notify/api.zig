@@ -4,7 +4,6 @@ const std = @import("std");
 const zmodu = @import("zmodu");
 const http = zmodu.http;
 const mw = @import("../../middleware/auth.zig");
-const user_svc = @import("../user/service.zig");
 const service = @import("service.zig");
 
 const NotificationDto = struct {
@@ -27,32 +26,32 @@ fn toDto(row: service.NotificationRow) NotificationDto {
     };
 }
 
-pub fn NotificationApi(comptime Service: type, comptime UserService: type) type {
+pub fn NotificationApi(comptime Service: type) type {
     return struct {
         const Self = @This();
         svc: *Service,
-        user_svc: *UserService,
 
-        pub fn init(svc: *Service, users: *UserService) Self {
-            return .{ .svc = svc, .user_svc = users };
-        }
+        pub const module_name = "notify";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try g.get("/notifications/unread-count", unreadCount, @ptrCast(@alignCast(self)));
-            try g.get("/notifications", list, @ptrCast(@alignCast(self)));
-            try g.post("/notifications/read-all", markAllRead, @ptrCast(@alignCast(self)));
-            try g.post("/notifications/{id}/read", markRead, @ptrCast(@alignCast(self)));
-            try g.delete("/notifications/{id}", delete, @ptrCast(@alignCast(self)));
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .GET, .path = "notifications/unread-count", .handler = unreadCount, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "notifications", .handler = list, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "notifications/read-all", .handler = markAllRead, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "notifications/{id}/read", .handler = markRead, .meta = .{ .auth = .jwt } },
+            .{ .method = .DELETE, .path = "notifications/{id}", .handler = delete, .meta = .{ .auth = .jwt } },
+        };
+
+        pub fn init(svc: *Service) Self {
+            return .{ .svc = svc };
         }
 
         fn authUserId(ctx: *http.Context) ?i64 {
             return mw.authUserId(ctx);
         }
 
-        fn list(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn list(ctx: *http.Context, self: *Self) !void {
             const uid = authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -71,8 +70,7 @@ pub fn NotificationApi(comptime Service: type, comptime UserService: type) type 
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn unreadCount(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn unreadCount(ctx: *http.Context, self: *Self) !void {
             const uid = authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -85,8 +83,7 @@ pub fn NotificationApi(comptime Service: type, comptime UserService: type) type 
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{ .unread = count } });
         }
 
-        fn markRead(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn markRead(ctx: *http.Context, self: *Self) !void {
             const uid = authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -103,8 +100,7 @@ pub fn NotificationApi(comptime Service: type, comptime UserService: type) type 
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = null });
         }
 
-        fn markAllRead(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn markAllRead(ctx: *http.Context, self: *Self) !void {
             const uid = authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -117,8 +113,7 @@ pub fn NotificationApi(comptime Service: type, comptime UserService: type) type 
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = null });
         }
 
-        fn delete(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn delete(ctx: *http.Context, self: *Self) !void {
             const uid = authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -137,4 +132,4 @@ pub fn NotificationApi(comptime Service: type, comptime UserService: type) type 
     };
 }
 
-pub const DefaultNotificationApi = NotificationApi(service.NotificationService, user_svc.UserService);
+pub const DefaultNotificationApi = NotificationApi(service.NotificationService);

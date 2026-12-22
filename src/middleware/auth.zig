@@ -1,19 +1,28 @@
 //! Auth helpers for zenaipa HTTP handlers.
 //!
-//! JWT verification uses zmodu's built-in `jwtAuthWithSecurity` middleware
-//! (mounted per route group in the module `api.zig` files). The helpers here
-//! read the context attributes that middleware sets: `user_id` (JWT `sub`)
-//! and `tenant_id` (JWT `aud`).
+//! JWT verification is installed once in `main` via
+//! `jwtAuthFromCatalogWithPermissions`. The helpers here read the context
+//! attributes that middleware sets: `user_id` (JWT `sub`) and `tenant_id`
+//! (JWT `aud`). Admin checks live here so modules that must not import
+//! `user` (audit, mail templates) can still enforce the DB admin flag
+//! without creating a dependency cycle.
 
 const std = @import("std");
 const zmodu = @import("zmodu");
 const http = zmodu.http;
-const user_persist = @import("../modules/user/persistence.zig");
+const user_service = @import("../modules/user/service.zig");
 
-/// Context attribute names set by zmodu's built-in JWT middleware
-/// (`verifyJwtLoadPermsAndNext` in `api/Middleware.zig`).
+/// Context attribute names set by zmodu's catalog JWT middleware.
 pub const user_id_attr = "user_id";
 pub const tenant_id_attr = "tenant_id";
+
+/// Bound once at startup. `requireAdmin` reads the DB admin flag through
+/// the user service so audit and mail-template modules stay acyclic.
+var bound_users: ?*user_service.UserService = null;
+
+pub fn bindUserService(users: *user_service.UserService) void {
+    bound_users = users;
+}
 
 /// The authenticated user id, or null when the JWT middleware did not run.
 pub fn authUserId(ctx: *http.Context) ?i64 {
@@ -28,21 +37,49 @@ pub fn authTenantId(ctx: *http.Context) ?i64 {
     return std.fmt.parseInt(i64, id_str, 10) catch null;
 }
 
-/// 挂载在 `jwtAuthWithSecurity` 之后:比对 JWT 的 `ver` claim 与数据库中的
-/// 用户凭证版本;改密/踢下线(版本递增)后旧 token 立即失效(401)。
-pub fn tokenVersionGuard(sec: *zmodu.security.AppSecurity, user_store: *user_persist.UserStore) http.Middleware {
-    // 模块级 static:Zig 内嵌 fn 无法捕获外层参数(与 zmodu 中间件同模式)。
+/// Returns the authenticated admin user id, or null after responding.
+/// Admin is the database flag, not the JWT role claim.
+pub fn requireAdmin(ctx: *http.Context) !?i64 {
+    const users = bound_users orelse {
+        try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+        return null;
+    };
+    const uid = authUserId(ctx) orelse {
+        try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+        return null;
+    };
+    const row_opt = users.getUserById(uid) catch {
+        try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+        return null;
+    };
+    const row = row_opt orelse {
+        try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+        return null;
+    };
+    defer users.freeUserRow(row);
+    if (!row.admin) {
+        try ctx.sendErrorResponse(403, 403, "需要管理员权限");
+        return null;
+    }
+    try ctx.setAttr("audit_actor", row.name);
+    return uid;
+}
+
+/// 挂在 catalog JWT 之后:比对 JWT 的 `ver` claim 与数据库中的用户凭证
+/// 版本;改密/踢下线(版本递增)后旧 token 立即失效(401)。公开路由和
+/// 健康检查没有 `user_id`,直接放行。
+pub fn tokenVersionGuard(sec: *zmodu.security.AppSecurity, users: *user_service.UserService) http.Middleware {
     const S = struct {
         var stored_sec: *zmodu.security.AppSecurity = undefined;
-        var stored_store: *user_persist.UserStore = undefined;
+        var stored_users: *user_service.UserService = undefined;
     };
     S.stored_sec = sec;
-    S.stored_store = user_store;
+    S.stored_users = users;
     return .{
         .func = struct {
             fn mw(ctx: *http.Context, next: http.HandlerFn, _: ?*anyopaque) anyerror!void {
                 const uid = authUserId(ctx) orelse {
-                    try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
+                    try next(ctx);
                     return;
                 };
                 const hdr = ctx.header("authorization") orelse {
@@ -58,8 +95,7 @@ pub fn tokenVersionGuard(sec: *zmodu.security.AppSecurity, user_store: *user_per
                     return;
                 };
                 defer S.stored_sec.module.freePayload(payload);
-                // 只取 token_version 列(不拉全行/password 哈希);gpa 分配由 store allocator 释放。
-                const ver_opt = S.stored_store.getTokenVersion(uid) catch {
+                const ver_opt = S.stored_users.getTokenVersion(uid) catch {
                     try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                     return;
                 };

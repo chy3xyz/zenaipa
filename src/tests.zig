@@ -409,8 +409,10 @@ test "HTTP dispatch: public auth flow (register -> me) via Testkit" {
     var app_state: void = {};
     var router = zmodu.http.Router(void).init(std.testing.io, allocator, &server, &app_state);
     defer router.deinit();
-    var g = router.scope("/api/v1");
-    try auth_api.registerRoutes(&g);
+    var g = router.scope("");
+    try g.mount(@TypeOf(auth_api), &auth_api);
+    var catalog = try router.finish();
+    defer catalog.deinit();
 
     var resp = try zmodu.http.Testkit.dispatch(&server, .POST, "/api/v1/auth/register", "{\"name\":\"Tester\",\"email\":\"t@example.com\",\"password\":\"password123\"}");
     defer resp.deinit(allocator);
@@ -598,16 +600,29 @@ test "admin-only endpoints reject missing/non-admin tokens" {
     const admin_token = try sec.module.generateTokenWithTenant(try std.fmt.bufPrint(&uid_buf, "{d}", .{admin_uid}), &.{"admin"}, "1");
     defer allocator.free(admin_token);
 
+    @import("middleware/auth.zig").bindUserService(&svc);
+    var catalog_slot = zmodu.http.CatalogSlot{};
+    defer catalog_slot.deinit();
+    const role_table = zmodu.security.RolePermissionTable{ .rows = &.{} };
+
     var server = zmodu.http.Server.init(std.testing.io, allocator, 0);
     defer server.deinit();
+    try server.addMiddleware(try zmodu.http.jwtAuthFromCatalogWithPermissions(
+        &sec.module,
+        &catalog_slot,
+        try zmodu.http.catalogLoaderFromTable(&role_table),
+        .{},
+    ));
+    try server.addMiddleware(@import("middleware/auth.zig").tokenVersionGuard(&sec, &svc));
     var app_state: void = {};
     var router = zmodu.http.Router(void).init(std.testing.io, allocator, &server, &app_state);
     defer router.deinit();
-    var g = router.scope("/api/v1");
-    var audit_api = audit.api.AuditApi(@TypeOf(audit_svc), @TypeOf(svc)).init(&audit_svc, &svc);
-    try audit_api.registerRoutes(&g);
-    var mt_api = mail_template.api.MailTemplateApi(@TypeOf(tsvc), @TypeOf(svc)).init(&tsvc, &svc);
-    try mt_api.registerRoutes(&g);
+    var g = router.scope("");
+    var audit_api = audit.api.AuditApi(@TypeOf(audit_svc)).init(&audit_svc);
+    try g.mount(@TypeOf(audit_api), &audit_api);
+    var mt_api = mail_template.api.MailTemplateApi(@TypeOf(tsvc)).init(&tsvc);
+    try g.mount(@TypeOf(mt_api), &mt_api);
+    catalog_slot.set(try router.finish());
 
     // 无 token → 401。
     var anon = try zmodu.http.Testkit.dispatch(&server, .GET, "/api/v1/audit-logs", null);
@@ -648,24 +663,29 @@ test "ai: provider key encryption round-trip + tamper detection" {
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
 
     const RefA = struct {
-        var user_store_ref: *user.persistence.UserStore = undefined;
-        var task_store_ref: *task.persistence.TaskStore = undefined;
-        var audit_store_ref: *audit.persistence.AuditStore = undefined;
-        var tenant_store_ref: *tenant.persistence.TenantStore = undefined;
+        var user_svc_ref: *user.service.UserService = undefined;
+        var task_svc_ref: *task.service.TaskService = undefined;
+        var audit_svc_ref: *audit.service.AuditService = undefined;
+        var tenant_svc_ref: *tenant.service.TenantService = undefined;
         var ai_store_ref: *ai.persistence.AiStore = undefined;
         var notify_ref: *notify.service.NotificationService = undefined;
     };
-    RefA.user_store_ref = &user_store;
-    RefA.task_store_ref = &task_store;
-    RefA.audit_store_ref = &audit_store;
-    RefA.tenant_store_ref = &tenant_store;
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "testkit-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
+    RefA.user_svc_ref = &user_svc;
+    RefA.task_svc_ref = &task_svc;
+    RefA.audit_svc_ref = &audit_svc;
+    RefA.tenant_svc_ref = &tenant_svc;
     RefA.ai_store_ref = &ai_store;
     RefA.notify_ref = &notify_svc;
     const refs = ai.service.SkillsRefs{
-        .user_store = RefA.user_store_ref,
-        .task_store = RefA.task_store_ref,
-        .audit_store = RefA.audit_store_ref,
-        .tenant_store = RefA.tenant_store_ref,
+        .user_svc = RefA.user_svc_ref,
+        .task_svc = RefA.task_svc_ref,
+        .audit_svc = RefA.audit_svc_ref,
+        .tenant_svc = RefA.tenant_svc_ref,
         .ai_store = RefA.ai_store_ref,
         .notify_svc = RefA.notify_ref,
     };
@@ -702,11 +722,16 @@ test "ai: notify.send approval pending → approve executes, double-resolve reje
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "testkit-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
     const refs = ai.service.SkillsRefs{
-        .user_store = &user_store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     };
@@ -739,11 +764,16 @@ test "ai: run quota counts within rolling window + health workflow" {
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "testkit-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
     const refs = ai.service.SkillsRefs{
-        .user_store = &user_store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     };
@@ -861,11 +891,16 @@ test "ai: approval resolve writes audit log" {
     var tenant_store = tenant.persistence.TenantStore.init(allocator, env.client);
     var notify_store = notify.persistence.NotificationStore.init(allocator, env.client);
     var notify_svc = notify.service.NotificationService.init(allocator, std.testing.io, &notify_store);
+    var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "testkit-secret" });
+    var user_svc = user.service.UserService.init(&user_store, &sec, std.testing.io, 3600, 86400);
+    var task_svc = task.service.TaskService.init(&task_store, std.testing.io, 3);
+    var audit_svc = audit.service.AuditService.init(allocator, std.testing.io, &audit_store);
+    var tenant_svc = tenant.service.TenantService.init(allocator, std.testing.io, &tenant_store);
     const refs = ai.service.SkillsRefs{
-        .user_store = &user_store,
-        .task_store = &task_store,
-        .audit_store = &audit_store,
-        .tenant_store = &tenant_store,
+        .user_svc = &user_svc,
+        .task_svc = &task_svc,
+        .audit_svc = &audit_svc,
+        .tenant_svc = &tenant_svc,
         .ai_store = &ai_store,
         .notify_svc = &notify_svc,
     };
@@ -889,6 +924,7 @@ test "session revocation: token_version bump invalidates old JWTs" {
     defer env.deinit();
     var store = user.persistence.UserStore.init(allocator, env.client);
     var sec = zmodu.security.AppSecurity.init(allocator, std.testing.io, .{ .jwt_secret = "testkit-secret" });
+    var svc = user.service.UserService.init(&store, &sec, std.testing.io, 3600, 86400);
     const uid = try store.createUser("Alice", "a@x.com", "hash", false, false, 1, 100);
 
     const Whoami = struct {
@@ -909,7 +945,7 @@ test "session revocation: token_version bump invalidates old JWTs" {
     defer router.deinit();
     var g = router.scope("/api/v1");
     var guarded = try g.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&sec.module));
-    guarded = try guarded.use(@import("middleware/auth.zig").tokenVersionGuard(&sec, &store));
+    guarded = try guarded.use(@import("middleware/auth.zig").tokenVersionGuard(&sec, &svc));
     try guarded.get("/whoami", Whoami.h, null);
 
     var uid_buf: [32]u8 = undefined;

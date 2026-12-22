@@ -47,13 +47,15 @@ pub fn TenantApi(comptime Service: type, comptime UserService: type) type {
             return .{ .svc = svc, .user_svc = users, .audit = audit };
         }
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try g.get("/tenants", list, @ptrCast(@alignCast(self)));
-            try g.post("/tenants", create, @ptrCast(@alignCast(self)));
-            try g.put("/tenants/{id}", update, @ptrCast(@alignCast(self)));
-        }
+        pub const module_name = "tenant";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
+
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .GET, .path = "tenants", .handler = list, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "tenants", .handler = create, .meta = .{ .auth = .jwt } },
+            .{ .method = .PUT, .path = "tenants/{id}", .handler = update, .meta = .{ .auth = .jwt } },
+        };
 
         fn requireAdmin(ctx: *http.Context, self: *Self) !?i64 {
             const uid = mw.authUserId(ctx) orelse {
@@ -77,8 +79,7 @@ pub fn TenantApi(comptime Service: type, comptime UserService: type) type {
             return uid;
         }
 
-        fn list(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn list(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
@@ -93,8 +94,7 @@ pub fn TenantApi(comptime Service: type, comptime UserService: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn create(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn create(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
 
             const req = ctx.bindJsonLoose(CreateTenantReq) catch {
@@ -117,8 +117,7 @@ pub fn TenantApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "租户已创建", .data = .{ .id = id } });
         }
 
-        fn update(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn update(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {

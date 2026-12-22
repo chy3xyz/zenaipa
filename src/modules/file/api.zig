@@ -43,14 +43,16 @@ pub fn FileApi(comptime Service: type, comptime UserService: type) type {
             return .{ .svc = svc, .user_svc = users, .audit = audit, .default_tenant_id = default_tenant_id };
         }
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try g.post("/files", upload, @ptrCast(@alignCast(self)));
-            try g.get("/files", list, @ptrCast(@alignCast(self)));
-            try g.get("/files/{id}", download, @ptrCast(@alignCast(self)));
-            try g.delete("/files/{id}", delete, @ptrCast(@alignCast(self)));
-        }
+        pub const module_name = "file";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
+
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .POST, .path = "files", .handler = upload, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "files", .handler = list, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "files/{id}", .handler = download, .meta = .{ .auth = .jwt } },
+            .{ .method = .DELETE, .path = "files/{id}", .handler = delete, .meta = .{ .auth = .jwt } },
+        };
 
         fn authUser(ctx: *http.Context, self: *Self) !?struct { id: i64, admin: bool } {
             const uid = mw.authUserId(ctx) orelse {
@@ -70,8 +72,7 @@ pub fn FileApi(comptime Service: type, comptime UserService: type) type {
             return .{ .id = uid, .admin = row.admin };
         }
 
-        fn upload(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn upload(ctx: *http.Context, self: *Self) !void {
             const actor = (try authUser(ctx, self)) orelse return;
 
             const body = ctx.body orelse {
@@ -107,15 +108,14 @@ pub fn FileApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "上传成功", .data = toDto(row) });
         }
 
-        fn list(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn list(ctx: *http.Context, self: *Self) !void {
             const actor = (try authUser(ctx, self)) orelse return;
 
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
             const current_tenant = mw.authTenantId(ctx) orelse self.default_tenant_id;
             const owner: ?i64 = if (actor.admin) null else actor.id;
             const tenant_filter: ?i64 = if (actor.admin) blk: {
-                const tid = ctx.queryInt(i64, "tenant_id", 0);
+                const tid = ctx.queryInt(i64, "tenant_id", 0); // harden: ignore tenant-from-query // audit: ignore b22 — admin list filter; non-admin requests use the JWT tenant
                 break :blk if (tid > 0) tid else null;
             } else current_tenant;
             const sort = zmodu.http.page.parseSort(ctx, &.{ "name", "size_bytes", "created_at" });
@@ -133,8 +133,7 @@ pub fn FileApi(comptime Service: type, comptime UserService: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn download(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn download(ctx: *http.Context, self: *Self) !void {
             const actor = (try authUser(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {
@@ -167,8 +166,7 @@ pub fn FileApi(comptime Service: type, comptime UserService: type) type {
             try ctx.setHeader("Content-Disposition", disposition);
         }
 
-        fn delete(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn delete(ctx: *http.Context, self: *Self) !void {
             const actor = (try authUser(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **zmodu v0.43.19 → v0.43.21**（git tag + content-hash pin）。HTTP 改为
+  `pub const routes` + `mountAll`，鉴权改为 catalog JWT
+  （`jwtAuthFromCatalogWithPermissions`），handler 用 `self: *State`。
+  跨模块只引用对方 `service.zig`，并写入 `dependencies`。生产入口接上
+  `productionProfile`、`panicHook`，令牌与密钥改走 `std.Io.randomSecure`。
+  `zmodu doctor`、`harden`、`audit` 在当前树上通过。
+
 ## [0.4.0] - 2026-12-21
 
 ### Changed

@@ -290,8 +290,5 @@ const SmtpConnection = struct {
 };
 
 fn fillEntropy(io: std.Io, buf: []u8) !void {
-    var file = try std.Io.Dir.cwd().openFile(io, "/dev/urandom", .{});
-    defer file.close(io);
-    const read = try file.readPositionalAll(io, buf, 0);
-    if (read != buf.len) return error.Unexpected;
+    try std.Io.randomSecure(io, buf);
 }

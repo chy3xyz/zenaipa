@@ -54,17 +54,19 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             return .{ .svc = svc, .user_svc = users, .audit = audit };
         }
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try g.get("/tasks/stats", stats, @ptrCast(@alignCast(self)));
-            try g.get("/tasks", list, @ptrCast(@alignCast(self)));
-            try g.get("/tasks/{id}", get, @ptrCast(@alignCast(self)));
-            try g.post("/tasks/{id}/retry", retry, @ptrCast(@alignCast(self)));
-            try g.post("/tasks/{id}/cancel", cancel, @ptrCast(@alignCast(self)));
-            try g.post("/tasks/purge", purge, @ptrCast(@alignCast(self)));
-            try g.delete("/tasks/{id}", delete, @ptrCast(@alignCast(self)));
-        }
+        pub const module_name = "task";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
+
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .GET, .path = "tasks/stats", .handler = stats, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "tasks", .handler = list, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "tasks/{id}", .handler = get, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "tasks/{id}/retry", .handler = retry, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "tasks/{id}/cancel", .handler = cancel, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "tasks/purge", .handler = purge, .meta = .{ .auth = .jwt } },
+            .{ .method = .DELETE, .path = "tasks/{id}", .handler = delete, .meta = .{ .auth = .jwt } },
+        };
 
         fn requireAdmin(ctx: *http.Context, self: *Self) !?i64 {
             const uid = mw.authUserId(ctx) orelse {
@@ -88,8 +90,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             return uid;
         }
 
-        fn stats(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn stats(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const counts = self.svc.counts() catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
@@ -99,8 +100,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = counts });
         }
 
-        fn list(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn list(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
@@ -117,8 +117,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn get(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn get(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {
@@ -138,8 +137,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = toDto(row) });
         }
 
-        fn retry(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn retry(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的任务 ID");
@@ -156,8 +154,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "任务已重新排队", .data = null });
         }
 
-        fn cancel(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn cancel(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的任务 ID");
@@ -174,8 +171,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "任务已取消", .data = null });
         }
 
-        fn purge(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn purge(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
             _ = self.svc.purge() catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
@@ -187,8 +183,7 @@ pub fn TaskApi(comptime Service: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "已完成任务已清理", .data = null });
         }
 
-        fn delete(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn delete(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的任务 ID");
