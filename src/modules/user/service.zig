@@ -193,6 +193,22 @@ pub const UserService = struct {
         return try self.store.getUserById(id);
     }
 
+    pub fn freeUserRow(self: *UserService, row: UserRow) void {
+        row.free(self.store.allocator);
+    }
+
+    pub fn countAll(self: *UserService) !i64 {
+        return self.store.countAll();
+    }
+
+    pub fn countRegisteredBetween(self: *UserService, start: i64, end: i64) !i64 {
+        return self.store.countRegisteredBetween(start, end);
+    }
+
+    pub fn getTokenVersion(self: *UserService, id: i64) !?i64 {
+        return self.store.getTokenVersion(id);
+    }
+
     /// 释放一个 Session:token 与 row 各自用其生产者的分配器释放(见 Session 注释)。
     pub fn freeSession(self: *UserService, s: *Session) void {
         self.sec.module.allocator.free(s.token);
@@ -375,21 +391,13 @@ pub const UserService = struct {
 
 /// Random hex token (cryptographically secure).
 ///
-/// Entropy is drawn from the OS (`/dev/urandom`) rather than a seeded
-/// CSPRNG, so two processes can never generate the same token stream.
+/// Entropy comes from `std.Io.randomSecure`, which fails closed with
+/// `error.EntropyUnavailable` instead of falling back to a clock seed.
 fn randomToken(allocator: std.mem.Allocator, io: std.Io, nbytes: usize) ![]const u8 {
     var buf: [64]u8 = undefined;
     if (nbytes > buf.len) return error.BufferTooSmall;
-    try fillFromSystemEntropy(io, buf[0..nbytes]);
+    try std.Io.randomSecure(io, buf[0..nbytes]);
     return hexEncode(allocator, buf[0..nbytes]);
-}
-
-/// Fill `buf` with bytes from the operating system CSPRNG.
-fn fillFromSystemEntropy(io: std.Io, buf: []u8) !void {
-    var file = try std.Io.Dir.cwd().openFile(io, "/dev/urandom", .{});
-    errdefer file.close(io);
-    const read = try file.readPositionalAll(io, buf, 0);
-    if (read != buf.len) return error.Unexpected;
 }
 
 fn hexEncode(allocator: std.mem.Allocator, bytes: []const u8) ![]const u8 {

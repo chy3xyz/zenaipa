@@ -27,46 +27,30 @@ const UpsertTemplateReq = struct {
     body: []const u8,
 };
 
-pub fn MailTemplateApi(comptime TemplateServiceT: type, comptime UserService: type) type {
+pub fn MailTemplateApi(comptime TemplateServiceT: type) type {
     return struct {
         const Self = @This();
         svc: *TemplateServiceT,
-        user_svc: *UserService,
 
-        pub fn init(svc: *TemplateServiceT, users: *UserService) Self {
-            return .{ .svc = svc, .user_svc = users };
-        }
+        pub const module_name = "mail_template";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try g.get("/email-templates", listTemplates, @ptrCast(@alignCast(self)));
-            try g.put("/email-templates/{code}", upsertTemplate, @ptrCast(@alignCast(self)));
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .GET, .path = "email-templates", .handler = listTemplates, .meta = .{ .auth = .jwt } },
+            .{ .method = .PUT, .path = "email-templates/{code}", .handler = upsertTemplate, .meta = .{ .auth = .jwt } },
+        };
+
+        pub fn init(svc: *TemplateServiceT) Self {
+            return .{ .svc = svc };
         }
 
         fn requireAdmin(ctx: *http.Context, self: *Self) !?i64 {
-            const uid = mw.authUserId(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return null;
-            };
-            const row_opt = self.user_svc.getUserById(uid) catch {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return null;
-            };
-            const row = row_opt orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return null;
-            };
-            defer row.free(self.svc.allocator);
-            if (!row.admin) {
-                try ctx.sendErrorResponse(403, 403, "需要管理员权限");
-                return null;
-            }
-            return uid;
+            _ = self;
+            return mw.requireAdmin(ctx);
         }
 
-        fn listTemplates(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listTemplates(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
@@ -81,8 +65,7 @@ pub fn MailTemplateApi(comptime TemplateServiceT: type, comptime UserService: ty
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn upsertTemplate(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn upsertTemplate(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const code = ctx.param("code") orelse {
@@ -111,4 +94,4 @@ pub fn MailTemplateApi(comptime TemplateServiceT: type, comptime UserService: ty
     };
 }
 
-pub const DefaultMailTemplateApi = MailTemplateApi(service.MailTemplateService, @import("../user/service.zig").UserService);
+pub const DefaultMailTemplateApi = MailTemplateApi(service.MailTemplateService);

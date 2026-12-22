@@ -44,7 +44,7 @@ src/modules/order/
   model.zig        zent schema-as-code:表/字段/索引/唯一约束
   persistence.zig  OrderStore + DTO(OrderRow / OrderListResult)+ 本模块 infos
   service.zig      领域服务(校验、编排),无 HTTP/SQL
-  api.zig          pub fn OrderApi(comptime Service: type) type + registerRoutes
+  api.zig          pub fn OrderApi(...) type + pub const routes / nest / State
   module.zig       zmodu.api.Module 元数据(生命周期钩子为 no-op)
   root.zig         barrel:pub const model/persistence/service/api/module
 ```
@@ -106,8 +106,9 @@ var order_svc = order.service.OrderService.init(allocator, &order_store, ...);
 // ...
 var app_state: void = {};
 var router = zmodu.http.Router(void).init(io, allocator, &server, &app_state);
-var v1 = router.scope("/api/v1");
-try order.api.OrderApi(@TypeOf(order_svc)).init(&order_svc, ...).registerRoutes(&v1);
+var api = router.scope("");
+try api.mount(@TypeOf(order_api), &order_api);
+catalog_slot.set(try router.finish());
 ```
 
 模块间依赖用显式指针注入(参考 `ai.service.SkillsRefs`,
@@ -219,7 +220,7 @@ try tx.commit();
 
 ### 3.6 zent ≥ v0.30 新增能力(按需采用)
 
-当前基线 zent v0.99.4 + zmodu v0.43.19(0.42.0 起 zigmodu 改名 zmodu:依赖键/模块名/@import/env 前缀全换,兼容别名已删),以下能力可直接用:
+当前基线 zent v0.99.4 + zmodu v0.43.21(0.42.0 起 zigmodu 改名 zmodu:依赖键/模块名/@import/env 前缀全换,兼容别名已删),以下能力可直接用:
 
 - 业务键 upsert:`CreateBuilder.SaveOrUpdateOn(&.{"code"})` /
   `SaveIgnore()`(v0.30)——替代「exists 判断后 insert」,天然幂等
@@ -281,7 +282,7 @@ try tx.commit();
 - AI provider 配置注意(v0.43.2+):单维字段 `token_limit_param` / `temperature_param` /
   `reasoning_effort` 已弃用(保留一个版本),新代码用 `AiProvider.compat: ?ModelCompat`
   逐维补丁;本项目 provider 只配 endpoint/keys/models,未触这些字段。
-- zmodu v0.15.37–v0.43.19 要点:
+- zmodu v0.15.37–v0.43.21 要点:
   - **`http.UploadGuard`**(0.15.46,本项目 file 模块已接入):按字节
     嗅探判定文件类型,主动内容(SVG/HTML)改名也拒收;扩展名/格式
     白名单、扩展名↔内容一致性、单文件大小,判定顺序见其文档头;
@@ -291,10 +292,14 @@ try tx.commit();
   - `ctx.route_template` 指标标签统一带前导斜杠(0.15.46)——按旧形状
     写死的 dashboard 查询需同步;
   - **v0.40.0 移除 `http.RouteGroup` / `Server.group()`**:运行时注册改用
-    `http.Router(void).scope(prefix)`(get/post/… 方法名不变,路由仍在
-    comptime catalog 之外);本项目 10 个模块的 `registerRoutes` 已改收
-    `anytype`,main 与 3 个测试 harness 改用 `Router(void)`。需要
-    auth/OpenAPI/权限门的路由必须走 `routes`/`mount`,不能用运行时 scope;
+    `http.Router(void).scope(prefix)`。需要 auth/OpenAPI/权限门的路由必须走
+    `pub const routes` + `mount`/`mountAll`,不能用运行时 scope;
+  - **v0.43.20 公开面与 Path A**:跨模块只 import `service.zig` /
+    `api.zig` / `model.zig` / `events.zig`,并写入 `dependencies`。
+    `is_internal` 模块不能被依赖。鉴权在 `main` 安装
+    `jwtAuthFromCatalogWithPermissions`,公开路由标 `.auth = .public`。
+    handler 签名是 `fn (ctx, self: *State)`。交付前跑 `zmodu doctor` 与
+    `zmodu harden`;
   - v0.16–v0.20 新增运行时底座(worker 监督/扇出、SagaOrchestrator
     崩溃续跑、ClusterView、架构引擎编译期图检查)——与本项目
     自建 task 队列定位重叠,按需单独评估,不在适配范围。
@@ -370,7 +375,8 @@ try tx.commit();
   ```
 
 - HTTP 层用 `zmodu.http.Testkit.dispatch` 不开 socket,同套
-  store/svc 装配后 `registerRoutes` 再 dispatch,断言状态码与响应体。
+  store/svc 装配后 `mount` 进 catalog 再 dispatch,断言状态码与响应体。
+  受保护路由要在 mount 之前装上 catalog JWT,并在 `finish` 之后填入 slot。
 - 约定:
   - 新增持久化方法务必配往返断言(写入 → 读回 → 释放);
   - 引用未调用的函数不会触发其类型检查(Zig 延迟分析),新方法要么被

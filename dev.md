@@ -3,7 +3,7 @@
 项目名：zenaipa
 
 - 后端：zmodu 最佳实践（原 zigmodu，上游 0.42.0 起改名；依赖经 `build.zig.zon` 以 git tag + hash 锁定：
-  zmodu v0.43.19 / zent v0.99.4，Zig 0.17.1 正式版；本地联调上游改动时临时切回
+  zmodu v0.43.21 / zent v0.99.4，Zig 0.17.1 正式版；本地联调上游改动时临时切回
   `.path = "../../zig_ws/<repo>"`），数据库采用 zent，以
   PostgreSQL 为主、SQLite 兜底
 - 前端：Solid 技术栈（参考 `~/w4_proj/dev_machine/saas_admin_ui/zadmin-solid`）
@@ -15,6 +15,9 @@ zig build test          # 单元测试（内存 SQLite）
 zig build lint-size     # 行数门禁（≤1800 行/文件）
 zig build lint-fmt      # zig fmt --check
 scripts/run_e2e.sh      # 真实进程冒烟 + 关机 panic/泄漏门禁（先 zig build）
+zmodu doctor            # 模块图与跨模块公开面
+zmodu harden            # 鉴权安装、租户来源、熵、生产接线
+zmodu audit             # SQL / 分层 / b 规则
 zig build -Ddb=sqlite,postgres,mysql   # 需要 MySQL 驱动时（默认不含 mysql）
 ```
 

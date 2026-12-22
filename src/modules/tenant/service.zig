@@ -32,6 +32,10 @@ pub const TenantService = struct {
         return self.store.update(id, name, status, zmodu.time.wallClockSeconds(self.io));
     }
 
+    pub fn countAll(self: *TenantService) !i64 {
+        return self.store.countAll();
+    }
+
     /// Create the bootstrap tenant when none exists (idempotent). Returns
     /// the default tenant id — every user/row without an explicit tenant
     /// context lands here (single-tenant compatibility).

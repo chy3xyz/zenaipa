@@ -34,47 +34,31 @@ fn toDto(row: service.AuditRow) AuditDto {
     };
 }
 
-pub fn AuditApi(comptime AuditServiceT: type, comptime UserService: type) type {
+pub fn AuditApi(comptime AuditServiceT: type) type {
     return struct {
         const Self = @This();
         svc: *AuditServiceT,
-        user_svc: *UserService,
 
-        pub fn init(svc: *AuditServiceT, users: *UserService) Self {
-            return .{ .svc = svc, .user_svc = users };
-        }
+        pub const module_name = "audit";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try g.get("/audit-logs", listLogs, @ptrCast(@alignCast(self)));
-            try g.get("/audit-logs/export", exportLogs, @ptrCast(@alignCast(self)));
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .GET, .path = "audit-logs", .handler = listLogs, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "audit-logs/export", .handler = exportLogs, .meta = .{ .auth = .jwt } },
+        };
+
+        pub fn init(svc: *AuditServiceT) Self {
+            return .{ .svc = svc };
         }
 
         /// Returns the authenticated admin user id, or null after responding.
         fn requireAdmin(ctx: *http.Context, self: *Self) !?i64 {
-            const uid = mw.authUserId(ctx) orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return null;
-            };
-            const row_opt = self.user_svc.getUserById(uid) catch {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return null;
-            };
-            const row = row_opt orelse {
-                try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
-                return null;
-            };
-            defer row.free(self.svc.allocator);
-            if (!row.admin) {
-                try ctx.sendErrorResponse(403, 403, "需要管理员权限");
-                return null;
-            }
-            return uid;
+            _ = self;
+            return mw.requireAdmin(ctx);
         }
 
-        fn exportLogs(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn exportLogs(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             var result = self.svc.list(1, 10000, .{}) catch |err| {
@@ -101,8 +85,7 @@ pub fn AuditApi(comptime AuditServiceT: type, comptime UserService: type) type {
             try ctx.text(200, csv.buf.items);
         }
 
-        fn listLogs(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listLogs(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
             _ = admin_id;
 
@@ -131,4 +114,4 @@ pub fn AuditApi(comptime AuditServiceT: type, comptime UserService: type) type {
     };
 }
 
-pub const DefaultAuditApi = AuditApi(service.AuditService, @import("../user/service.zig").UserService);
+pub const DefaultAuditApi = AuditApi(service.AuditService);

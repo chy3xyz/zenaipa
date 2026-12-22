@@ -151,32 +151,29 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             return .{ .svc = svc, .user_svc = users };
         }
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            // 认证用户可用 AI 助手。
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try g.get("/ai/sessions", listSessions, @ptrCast(@alignCast(self)));
-            try g.post("/ai/sessions", createSession, @ptrCast(@alignCast(self)));
-            try g.get("/ai/sessions/{id}/messages", listMessages, @ptrCast(@alignCast(self)));
-            try g.post("/ai/sessions/{id}/chat", chat, @ptrCast(@alignCast(self)));
-            try g.delete("/ai/sessions/{id}", deleteSession, @ptrCast(@alignCast(self)));
+        pub const module_name = "ai";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
 
-            // 管理端点。
-            var a = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.user_svc.sec.module));
-            a = try a.use(mw.tokenVersionGuard(self.user_svc.sec, self.user_svc.store));
-            try a.get("/ai/providers", listProviders, @ptrCast(@alignCast(self)));
-            try a.post("/ai/providers", createProvider, @ptrCast(@alignCast(self)));
-            try a.put("/ai/providers/{id}", updateProvider, @ptrCast(@alignCast(self)));
-            try a.delete("/ai/providers/{id}", deleteProvider, @ptrCast(@alignCast(self)));
-            try a.post("/ai/providers/{id}/check", checkProvider, @ptrCast(@alignCast(self)));
-            try a.get("/ai/approvals", listApprovals, @ptrCast(@alignCast(self)));
-            try a.post("/ai/approvals/{id}/approve", approveApproval, @ptrCast(@alignCast(self)));
-            try a.post("/ai/approvals/{id}/reject", rejectApproval, @ptrCast(@alignCast(self)));
-            try a.get("/ai/runs", listRuns, @ptrCast(@alignCast(self)));
-            try a.post("/ai/workflow/run", runWorkflow, @ptrCast(@alignCast(self)));
-            try a.get("/ai/metrics", metrics, @ptrCast(@alignCast(self)));
-            try a.get("/ai/skills", skills, @ptrCast(@alignCast(self)));
-        }
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .GET, .path = "ai/sessions", .handler = listSessions, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "ai/sessions", .handler = createSession, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "ai/sessions/{id}/messages", .handler = listMessages, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "ai/sessions/{id}/chat", .handler = chat, .meta = .{ .auth = .jwt } },
+            .{ .method = .DELETE, .path = "ai/sessions/{id}", .handler = deleteSession, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "ai/providers", .handler = listProviders, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "ai/providers", .handler = createProvider, .meta = .{ .auth = .jwt } },
+            .{ .method = .PUT, .path = "ai/providers/{id}", .handler = updateProvider, .meta = .{ .auth = .jwt } },
+            .{ .method = .DELETE, .path = "ai/providers/{id}", .handler = deleteProvider, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "ai/providers/{id}/check", .handler = checkProvider, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "ai/approvals", .handler = listApprovals, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "ai/approvals/{id}/approve", .handler = approveApproval, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "ai/approvals/{id}/reject", .handler = rejectApproval, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "ai/runs", .handler = listRuns, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "ai/workflow/run", .handler = runWorkflow, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "ai/metrics", .handler = metrics, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "ai/skills", .handler = skills, .meta = .{ .auth = .jwt } },
+        };
 
         /// 返回认证用户 ID(401 时已应答)。
         fn authUid(ctx: *http.Context) ?i64 {
@@ -206,8 +203,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
 
         // ── Provider CRUD ──
 
-        fn listProviders(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listProviders(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
             var result = self.svc.store.listProviders(params.page, params.page_size) catch |err| {
@@ -220,8 +216,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn createProvider(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn createProvider(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const req = ctx.bindJsonLoose(CreateProviderReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
@@ -260,8 +255,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "Provider 已创建", .data = .{ .id = id } });
         }
 
-        fn updateProvider(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn updateProvider(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的 Provider ID");
@@ -334,8 +328,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = null });
         }
 
-        fn deleteProvider(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn deleteProvider(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的 Provider ID");
@@ -351,8 +344,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
 
         // ── Sessions / chat ──
 
-        fn listSessions(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listSessions(ctx: *http.Context, self: *Self) !void {
             const uid = authUid(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -368,8 +360,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn createSession(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn createSession(ctx: *http.Context, self: *Self) !void {
             const uid = authUid(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -385,8 +376,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.jsonStruct(201, .{ .code = 0, .msg = "ok", .data = .{ .id = id } });
         }
 
-        fn listMessages(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listMessages(ctx: *http.Context, self: *Self) !void {
             const uid = authUid(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -410,8 +400,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{ .list = dtos, .total = result.total } });
         }
 
-        fn chat(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn chat(ctx: *http.Context, self: *Self) !void {
             const uid = authUid(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -452,7 +441,8 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
                 var st = StreamState{ .sse = &sse };
                 const on_delta = struct {
                     fn cb(c: ?*anyopaque, d: zmodu.ai.AiProvider.StreamDelta) anyerror!void {
-                        const s: *StreamState = @ptrCast(@alignCast(c.?));
+                        // c is the stack StreamState passed as the chat delta context.
+                        const s: *StreamState = @ptrCast(@alignCast(c.?)); // audit: ignore b21
                         if (d.reasoning_delta) |rd| try s.sse.sendEvent("reasoning", rd);
                         if (d.content_delta) |cd| try s.sse.sendEvent("delta", cd);
                     }
@@ -514,8 +504,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             });
         }
 
-        fn deleteSession(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn deleteSession(ctx: *http.Context, self: *Self) !void {
             const uid = authUid(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -532,8 +521,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = null });
         }
 
-        fn checkProvider(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn checkProvider(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的 Provider ID");
@@ -567,8 +555,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
 
         // ── Approvals / runs / metrics ──
 
-        fn listApprovals(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listApprovals(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
             const status = ctx.queryParam("status");
@@ -582,8 +569,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn resolveApproval(ctx: *http.Context, approve: bool) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn resolveApproval(ctx: *http.Context, self: *Self, approve: bool) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
             const id = ctx.paramInt(i64, "id") catch {
                 try ctx.sendErrorResponse(400, 400, "无效的审批 ID");
@@ -601,19 +587,18 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = if (approve) "已批准" else "已拒绝", .data = null });
         }
 
-        fn approveApproval(ctx: *http.Context) !void {
-            try resolveApproval(ctx, true);
+        fn approveApproval(ctx: *http.Context, self: *Self) !void {
+            try resolveApproval(ctx, self, true);
         }
 
-        fn rejectApproval(ctx: *http.Context) !void {
-            try resolveApproval(ctx, false);
+        fn rejectApproval(ctx: *http.Context, self: *Self) !void {
+            try resolveApproval(ctx, self, false);
         }
 
-        fn listRuns(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listRuns(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
-            const uid = ctx.queryInt(i64, "user_id", 0);
+            const uid = ctx.queryInt(i64, "user_id", 0); // harden: ignore tenant-from-query // audit: ignore b22 — admin run filter, caller identity comes from the JWT
             var result = self.svc.store.listRuns(if (uid > 0) uid else null, params.page, params.page_size) catch |err| {
                 std.log.err("internal error: {s}", .{@errorName(err)});
                 try ctx.sendErrorResponse(500, 500, "服务器内部错误");
@@ -624,8 +609,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn runWorkflow(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn runWorkflow(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
             const tenant_id = mw.authTenantId(ctx) orelse 1;
 
@@ -654,8 +638,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = .{ .status = status_str, .steps = outs[0..] } });
         }
 
-        fn metrics(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn metrics(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             // 用逐字段 atomic load 组装的快照渲染,避免与并发 chat 写回 agent_metrics 竞争。
             var snapshot = self.svc.currentAgentMetrics();
@@ -665,8 +648,7 @@ pub fn AiApi(comptime AiSvcT: type, comptime UserService: type) type {
             try ctx.text(200, body);
         }
 
-        fn skills(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn skills(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
             // 技能目录(名称切片;std.json 0.17 对裸 ArrayList 无序列化分支)。
             const names = [_][]const u8{ "zenaipa.user.search", "zenaipa.task.stats", "zenaipa.audit.search", "zenaipa.tenant.list", "zenaipa.notify.send" };

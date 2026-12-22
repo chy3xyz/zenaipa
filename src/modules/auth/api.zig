@@ -113,28 +113,36 @@ pub fn AuthApi(comptime Service: type) type {
             };
         }
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            // Public routes are rate-limited to blunt credential stuffing /
-            // reset-token brute force.
-            // per-IP 限流(攻击者无法耗尽全局桶误伤他人)。
-            var limited = try group.use(try zmodu.http.tracing_middleware.rateLimitPerClient(self.registry, clientIpKey));
-            try limited.post("/auth/register", register, @ptrCast(@alignCast(self)));
-            try limited.post("/auth/login", login, @ptrCast(@alignCast(self)));
-            try limited.post("/auth/logout", logout, @ptrCast(@alignCast(self)));
-            try limited.post("/auth/forgot-password", forgotPassword, @ptrCast(@alignCast(self)));
-            try limited.post("/auth/reset-password", resetPassword, @ptrCast(@alignCast(self)));
-            try limited.post("/auth/verify-email", verifyEmail, @ptrCast(@alignCast(self)));
+        pub const module_name = "auth";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
 
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.svc.sec, self.svc.store));
-            try g.get("/auth/me", me, @ptrCast(@alignCast(self)));
-            try g.post("/auth/send-verification", sendVerification, @ptrCast(@alignCast(self)));
-            try g.put("/auth/profile", updateProfile, @ptrCast(@alignCast(self)));
-            try g.put("/auth/password", changePassword, @ptrCast(@alignCast(self)));
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .POST, .path = "auth/register", .handler = register, .meta = .{ .auth = .public } },
+            .{ .method = .POST, .path = "auth/login", .handler = login, .meta = .{ .auth = .public } },
+            .{ .method = .POST, .path = "auth/logout", .handler = logout, .meta = .{ .auth = .public } },
+            .{ .method = .POST, .path = "auth/forgot-password", .handler = forgotPassword, .meta = .{ .auth = .public } },
+            .{ .method = .POST, .path = "auth/reset-password", .handler = resetPassword, .meta = .{ .auth = .public } },
+            .{ .method = .POST, .path = "auth/verify-email", .handler = verifyEmail, .meta = .{ .auth = .public } },
+            .{ .method = .GET, .path = "auth/me", .handler = me, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "auth/send-verification", .handler = sendVerification, .meta = .{ .auth = .jwt } },
+            .{ .method = .PUT, .path = "auth/profile", .handler = updateProfile, .meta = .{ .auth = .jwt } },
+            .{ .method = .PUT, .path = "auth/password", .handler = changePassword, .meta = .{ .auth = .jwt } },
+        };
+
+        /// Public auth posts stay rate-limited per client IP (100 tokens, refill 10),
+        /// matching the previous route-group limiter.
+        fn limitPublic(self: *Self, ctx: *http.Context) !bool {
+            const lim = try self.registry.getOrCreateForClient(clientIpKey(ctx), 100, 10);
+            if (!lim.tryAcquire()) {
+                try ctx.sendErrorResponse(429, 429, "Too Many Requests");
+                return false;
+            }
+            return true;
         }
 
-        fn register(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn register(ctx: *http.Context, self: *Self) !void {
+            if (!(try limitPublic(self, ctx))) return;
             const req = ctx.bindJsonLoose(RegisterReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -185,8 +193,8 @@ pub fn AuthApi(comptime Service: type) type {
             });
         }
 
-        fn login(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn login(ctx: *http.Context, self: *Self) !void {
+            if (!(try limitPublic(self, ctx))) return;
             const req = ctx.bindJsonLoose(LoginReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -231,13 +239,12 @@ pub fn AuthApi(comptime Service: type) type {
 
         /// Stateless JWT: logout is a client-side token discard. Responds ok
         /// so the SPA can always complete the flow.
-        fn logout(ctx: *http.Context) !void {
-            _ = ctx.user_data;
+        fn logout(ctx: *http.Context, self: *Self) !void {
+            if (!(try limitPublic(self, ctx))) return;
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "ok", .data = null });
         }
 
-        fn me(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn me(ctx: *http.Context, self: *Self) !void {
             const uid = mw.authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -255,8 +262,8 @@ pub fn AuthApi(comptime Service: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = toDto(row) });
         }
 
-        fn forgotPassword(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn forgotPassword(ctx: *http.Context, self: *Self) !void {
+            if (!(try limitPublic(self, ctx))) return;
             const req = ctx.bindJsonLoose(ForgotPasswordReq) catch {
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
@@ -283,9 +290,9 @@ pub fn AuthApi(comptime Service: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "若该邮箱已注册，重置链接已发送", .data = null });
         }
 
-        fn resetPassword(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            const req = ctx.bindJsonLoose(ResetPasswordReq) catch {
+        fn resetPassword(ctx: *http.Context, self: *Self) !void {
+            if (!(try limitPublic(self, ctx))) return;
+            const req = ctx.bindJsonLoose(ResetPasswordReq) catch { // harden: ignore tenant-from-body — user_id is the reset-token subject, checked together with the secret token
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
             };
@@ -320,8 +327,7 @@ pub fn AuthApi(comptime Service: type) type {
         }
 
         /// Send an email-verification link to the authenticated user.
-        fn sendVerification(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn sendVerification(ctx: *http.Context, self: *Self) !void {
             const uid = mw.authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -330,9 +336,9 @@ pub fn AuthApi(comptime Service: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "验证邮件已发送", .data = null });
         }
 
-        fn verifyEmail(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
-            const req = ctx.bindJsonLoose(VerifyEmailReq) catch {
+        fn verifyEmail(ctx: *http.Context, self: *Self) !void {
+            if (!(try limitPublic(self, ctx))) return;
+            const req = ctx.bindJsonLoose(VerifyEmailReq) catch { // harden: ignore tenant-from-body — user_id is the verification-token subject, checked together with the secret token
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
             };
@@ -361,8 +367,7 @@ pub fn AuthApi(comptime Service: type) type {
 
         /// Self-service profile update (name / email). Delegates to the
         /// same validation path as the admin user API.
-        fn updateProfile(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn updateProfile(ctx: *http.Context, self: *Self) !void {
             const uid = mw.authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;
@@ -424,8 +429,7 @@ pub fn AuthApi(comptime Service: type) type {
         }
 
         /// Self-service password change (requires the current password).
-        fn changePassword(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn changePassword(ctx: *http.Context, self: *Self) !void {
             const uid = mw.authUserId(ctx) orelse {
                 try ctx.sendErrorResponse(401, 401, "未登录或登录已过期");
                 return;

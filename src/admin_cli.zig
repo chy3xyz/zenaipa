@@ -158,11 +158,8 @@ fn cmdListAdmins(io: std.Io, allocator: std.mem.Allocator, store: *user.persiste
 fn randomPassword(allocator: std.mem.Allocator, io: std.Io) ![]const u8 {
     const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
     var out = try allocator.alloc(u8, 16);
-    var rng_file = try std.Io.Dir.cwd().openFile(io, "/dev/urandom", .{});
-    defer rng_file.close(io);
     var buf: [16]u8 = undefined;
-    const read = try rng_file.readPositionalAll(io, &buf, 0);
-    if (read != buf.len) return error.Unexpected;
+    try std.Io.randomSecure(io, &buf);
     for (buf, 0..) |b, i| {
         out[i] = chars[b % chars.len];
     }

@@ -72,7 +72,9 @@ pub const FileService = struct {
         const now = wallNow(self.io);
         const id = self.store.create(filename, key, mime, @intCast(data.len), uploader_id, tenant_id, now) catch |err| {
             // Roll back the orphaned disk file on metadata failure.
-            std.Io.Dir.cwd().deleteFile(self.io, path) catch {};
+            std.Io.Dir.cwd().deleteFile(self.io, path) catch |cleanup_err| {
+                std.log.warn("[file] 元数据写入失败后清理磁盘文件失败 ({s}): {s}", .{ path, @errorName(cleanup_err) });
+            };
             return err;
         };
         return (self.store.getById(id) catch return error.Unexpected) orelse return error.Unexpected;
@@ -103,6 +105,11 @@ pub const FileService = struct {
     }
 
     /// Delete metadata and the disk file.
+    pub fn countAll(self: *FileService) !i64 {
+        return self.store.countAll();
+    }
+
+    /// Delete metadata and the disk file.
     pub fn delete(self: *FileService, id: i64) !void {
         const row_opt = try self.store.getById(id);
         const row = row_opt orelse return;
@@ -119,7 +126,7 @@ pub const FileService = struct {
     fn storageKey(self: *FileService, filename: []const u8) ![]const u8 {
         const now = wallNow(self.io);
         const ext = extensionOf(filename);
-        return std.fmt.allocPrint(self.allocator, "{d}-{x}-{s}", .{ now, randomU32(self.io), ext });
+        return std.fmt.allocPrint(self.allocator, "{d}-{x}-{s}", .{ now, try randomU32(self.io), ext });
     }
 
     fn pathFor(self: *FileService, storage_key: []const u8) ![]const u8 {
@@ -158,10 +165,8 @@ fn extensionOf(filename: []const u8) []const u8 {
     return "bin";
 }
 
-fn randomU32(io: std.Io) u32 {
+fn randomU32(io: std.Io) !u32 {
     var buf: [4]u8 = undefined;
-    var file = std.Io.Dir.cwd().openFile(io, "/dev/urandom", .{}) catch return 0;
-    defer file.close(io);
-    _ = file.readPositionalAll(io, &buf, 0) catch return 0;
+    try std.Io.randomSecure(io, &buf);
     return std.mem.readInt(u32, &buf, .big);
 }

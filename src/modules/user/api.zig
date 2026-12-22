@@ -60,17 +60,19 @@ pub fn UserApi(comptime Service: type) type {
             return .{ .svc = svc, .default_tenant_id = default_tenant_id, .audit = audit };
         }
 
-        pub fn registerRoutes(self: *Self, group: anytype) !void {
-            var g = try group.use(zmodu.http.http_middleware.jwtAuthWithSecurity(&self.svc.sec.module));
-            g = try g.use(mw.tokenVersionGuard(self.svc.sec, self.svc.store));
-            try g.get("/users", listUsers, @ptrCast(@alignCast(self)));
-            try g.get("/users/export", exportUsers, @ptrCast(@alignCast(self)));
-            try g.get("/users/{id}", getUser, @ptrCast(@alignCast(self)));
-            try g.post("/users", createUser, @ptrCast(@alignCast(self)));
-            try g.put("/users/{id}", updateUser, @ptrCast(@alignCast(self)));
-            try g.delete("/users/{id}", deleteUser, @ptrCast(@alignCast(self)));
-            try g.post("/users/{id}/revoke-sessions", revokeSessions, @ptrCast(@alignCast(self)));
-        }
+        pub const module_name = "user";
+        pub const nest = .{ "api", "v1" };
+        pub const State = Self;
+
+        pub const routes = [_]http.RouteSpec(State){
+            .{ .method = .GET, .path = "users", .handler = listUsers, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "users/export", .handler = exportUsers, .meta = .{ .auth = .jwt } },
+            .{ .method = .GET, .path = "users/{id}", .handler = getUser, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "users", .handler = createUser, .meta = .{ .auth = .jwt } },
+            .{ .method = .PUT, .path = "users/{id}", .handler = updateUser, .meta = .{ .auth = .jwt } },
+            .{ .method = .DELETE, .path = "users/{id}", .handler = deleteUser, .meta = .{ .auth = .jwt } },
+            .{ .method = .POST, .path = "users/{id}/revoke-sessions", .handler = revokeSessions, .meta = .{ .auth = .jwt } },
+        };
 
         /// Returns the authenticated admin user id, or null after responding.
         fn requireAdmin(ctx: *http.Context, self: *Self) !?i64 {
@@ -95,8 +97,7 @@ pub fn UserApi(comptime Service: type) type {
             return uid;
         }
 
-        fn exportUsers(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn exportUsers(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             var result = self.svc.listUsers(1, 10000, null, null, null, false) catch |err| {
@@ -122,13 +123,12 @@ pub fn UserApi(comptime Service: type) type {
             try ctx.text(200, csv.buf.items);
         }
 
-        fn listUsers(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn listUsers(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const params = zmodu.http.PageParams.parse(ctx, .{ .max_page_size = 100 });
             const keyword_raw = ctx.queryParam("keyword");
-            const tenant_query = ctx.queryInt(i64, "tenant_id", 0);
+            const tenant_query = ctx.queryInt(i64, "tenant_id", 0); // harden: ignore tenant-from-query // audit: ignore b22 — admin list filter, caller identity comes from the JWT
             const tenant_filter: ?i64 = if (tenant_query > 0) tenant_query else null;
             const sort = zmodu.http.page.parseSort(ctx, &.{ "name", "email", "created_at" });
             const sort_col: ?[]const u8 = if (sort) |s| s.column else null;
@@ -147,8 +147,7 @@ pub fn UserApi(comptime Service: type) type {
             try zmodu.http.sendPaged(ctx, dtos, @intCast(result.total), params, .ruoyi);
         }
 
-        fn getUser(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn getUser(ctx: *http.Context, self: *Self) !void {
             _ = (try requireAdmin(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {
@@ -168,11 +167,10 @@ pub fn UserApi(comptime Service: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "", .data = toDto(row) });
         }
 
-        fn createUser(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn createUser(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
 
-            const req = ctx.bindJsonLoose(CreateUserReq) catch {
+            const req = ctx.bindJsonLoose(CreateUserReq) catch { // harden: ignore tenant-from-body — admin assigns the new user's tenant; caller identity comes from the JWT
                 try ctx.sendErrorResponse(400, 400, "请求体格式错误");
                 return;
             };
@@ -202,8 +200,7 @@ pub fn UserApi(comptime Service: type) type {
             });
         }
 
-        fn updateUser(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn updateUser(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {
@@ -283,8 +280,7 @@ pub fn UserApi(comptime Service: type) type {
         }
 
         /// 踢下线:递增用户凭证版本,该用户所有已签发 JWT 立即失效。
-        fn revokeSessions(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn revokeSessions(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {
@@ -310,8 +306,7 @@ pub fn UserApi(comptime Service: type) type {
             try ctx.jsonStruct(200, .{ .code = 0, .msg = "已踢下线", .data = null });
         }
 
-        fn deleteUser(ctx: *http.Context) !void {
-            const self: *Self = @ptrCast(@alignCast(ctx.user_data orelse return error.UnexpectedError));
+        fn deleteUser(ctx: *http.Context, self: *Self) !void {
             const admin_id = (try requireAdmin(ctx, self)) orelse return;
 
             const id = ctx.paramInt(i64, "id") catch {

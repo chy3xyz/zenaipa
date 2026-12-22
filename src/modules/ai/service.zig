@@ -11,10 +11,10 @@ const persist = @import("persistence.zig");
 
 const ai = zmodu.ai;
 const url_guard = @import("../../http/url_guard.zig");
-const user_persist = @import("../user/persistence.zig");
-const task_persist = @import("../task/persistence.zig");
-const audit_persist = @import("../audit/persistence.zig");
-const tenant_persist = @import("../tenant/persistence.zig");
+const user_svc_mod = @import("../user/service.zig");
+const task_svc_mod = @import("../task/service.zig");
+const audit_svc_mod = @import("../audit/service.zig");
+const tenant_svc_mod = @import("../tenant/service.zig");
 const notify_svc_mod = @import("../notify/service.zig");
 
 pub const ProviderRow = persist.ProviderRow;
@@ -42,10 +42,10 @@ pub const AiConfig = struct {
 
 /// Business-store references injected into skill handlers via `SkillContext.userdata`.
 pub const SkillsRefs = struct {
-    user_store: *user_persist.UserStore,
-    task_store: *task_persist.TaskStore,
-    audit_store: *audit_persist.AuditStore,
-    tenant_store: *tenant_persist.TenantStore,
+    user_svc: *user_svc_mod.UserService,
+    task_svc: *task_svc_mod.TaskService,
+    audit_svc: *audit_svc_mod.AuditService,
+    tenant_svc: *tenant_svc_mod.TenantService,
     ai_store: *persist.AiStore,
     notify_svc: *notify_svc_mod.NotificationService,
 };
@@ -182,7 +182,7 @@ pub const AiService = struct {
         std.crypto.hash.sha2.Sha256.hash(self.cfg.key_secret, &key, .{});
 
         var nonce: [NonceLen]u8 = undefined;
-        fillRandom(self.io, &nonce);
+        try std.Io.randomSecure(self.io, &nonce);
         const tag_len = TagLen;
         const raw_len = NonceLen + tag_len + plain.len;
         const raw = try allocator.alloc(u8, raw_len);
@@ -323,7 +323,8 @@ pub const AiService = struct {
     }
 
     fn refsOf(ctx: *ai.SkillContext) !*SkillsRefs {
-        return @ptrCast(@alignCast(ctx.userdata orelse return error.MissingSkillContext));
+        // userdata is the SkillsRefs pointer stored when the skill runs.
+        return @ptrCast(@alignCast(ctx.userdata orelse return error.MissingSkillContext)); // audit: ignore b21
     }
 
     /// 安全读取对象字段:存在但类型不符返回 error.InvalidArgs
@@ -339,7 +340,9 @@ pub const AiService = struct {
     }
 
     fn jsonOk(allocator: std.mem.Allocator, obj: std.json.ObjectMap) anyerror!std.json.Value {
-        try obj.put(allocator, try allocator.dupe(u8, "ok"), .{ .boolean = true });
+        const key = try allocator.dupe(u8, "ok");
+        errdefer allocator.free(key);
+        try obj.put(allocator, key, .{ .boolean = true });
         return .{ .object = obj };
     }
 
@@ -347,7 +350,7 @@ pub const AiService = struct {
         try ctx.checkDeadline();
         const refs = try refsOf(ctx);
         const kw = objString(args, "keyword") orelse return error.InvalidArgs;
-        var result = try refs.user_store.listUsers(1, 20, kw, null, null, false);
+        var result = try refs.user_svc.listUsers(1, 20, kw, null, null, false);
         defer result.free(ctx.allocator);
 
         var arr = std.json.Array.init(ctx.allocator);
@@ -369,7 +372,7 @@ pub const AiService = struct {
     fn skillTaskStats(ctx: *ai.SkillContext, _: std.json.Value) anyerror!std.json.Value {
         try ctx.checkDeadline();
         const refs = try refsOf(ctx);
-        const c = try refs.task_store.countByStatus();
+        const c = try refs.task_svc.counts();
         var obj = std.json.ObjectMap{};
         try obj.put(ctx.allocator, try ctx.allocator.dupe(u8, "pending"), .{ .integer = c.pending });
         try obj.put(ctx.allocator, try ctx.allocator.dupe(u8, "claimed"), .{ .integer = c.claimed });
@@ -388,7 +391,7 @@ pub const AiService = struct {
         if (objInt(args, "limit")) |n| {
             if (n > 0) limit = @intCast(@min(n, 50));
         }
-        var result = try refs.audit_store.list(1, limit, .{ .action = action, .keyword = keyword });
+        var result = try refs.audit_svc.list(1, limit, .{ .action = action, .keyword = keyword });
         defer result.free(ctx.allocator);
 
         var arr = std.json.Array.init(ctx.allocator);
@@ -409,7 +412,7 @@ pub const AiService = struct {
     fn skillTenantList(ctx: *ai.SkillContext, _: std.json.Value) anyerror!std.json.Value {
         try ctx.checkDeadline();
         const refs = try refsOf(ctx);
-        var result = try refs.tenant_store.list(1, 100);
+        var result = try refs.tenant_svc.list(1, 100);
         defer result.free(ctx.allocator);
 
         var arr = std.json.Array.init(ctx.allocator);
@@ -478,8 +481,8 @@ pub const AiService = struct {
         defer self.bulkhead.release();
 
         var permissions: []const []const u8 = &.{};
-        if (try self.refs.user_store.getUserById(user_id)) |row| {
-            defer row.free(allocator);
+        if (try self.refs.user_svc.getUserById(user_id)) |row| {
+            defer self.refs.user_svc.freeUserRow(row);
             if (row.admin) permissions = &.{PERM_ADMIN};
         }
 
@@ -548,7 +551,8 @@ pub const AiService = struct {
         };
         const br = self.breaker.callWithContext(&run_ctx, struct {
             fn op(c: ?*anyopaque) anyerror!void {
-                const r: *RunCtx = @ptrCast(@alignCast(c.?));
+                // c is the stack RunCtx passed to callWithContext.
+                const r: *RunCtx = @ptrCast(@alignCast(c.?)); // audit: ignore b21
                 r.result = r.agent.run(r.allocator, r.prompt, r.skill_ctx, r.max_steps) catch return;
             }
         }.op);
@@ -665,12 +669,9 @@ pub const AiService = struct {
         if (affected == 0) return false; // 并发下已被他人处理
 
         // 审批处置写入平台审计日志(合规)。
-        const now_s = zmodu.time.wallClockSeconds(self.io);
         var detail_buf: [160]u8 = undefined;
         const detail = try std.fmt.bufPrint(&detail_buf, "AI 审批 {s}: {s} #{d}", .{ if (do_approve) "批准" else "拒绝", row.skill_name, id });
-        _ = self.refs.audit_store.create(approved_by, "", "ai.approval", "ai_approval", id, detail, "", true, 0, now_s) catch |err| {
-            std.log.err("[ai] 审批审计留痕失败: {s}", .{@errorName(err)});
-        };
+        self.refs.audit_svc.log(approved_by, "", "ai.approval", "ai_approval", id, detail, "", true, 0);
 
         if (do_approve and std.mem.eql(u8, row.skill_name, "zenaipa.notify.send")) {
             const parsed = try std.json.parseFromSlice(std.json.Value, allocator, row.args, .{});
@@ -682,33 +683,10 @@ pub const AiService = struct {
             const kind = objString(parsed.value, "kind") orelse "info";
             _ = o;
             // 目标用户必须存在,避免 uid=0 幽灵通知。
-            const target = (try self.refs.user_store.getUserById(uid)) orelse return error.UserNotFound;
-            defer target.free(allocator);
+            const target = (try self.refs.user_svc.getUserById(uid)) orelse return error.UserNotFound;
+            defer self.refs.user_svc.freeUserRow(target);
             _ = try self.refs.notify_svc.notify(uid, title, body, kind);
         }
         return true;
     }
 };
-
-/// ChaCha20-based CSPRNG bytes (std.crypto.random is gone in Zig 0.17;
-/// seeded from timestamps + addresses like zmodu's SecurityModule).
-fn fillRandom(io: std.Io, buf: []u8) void {
-    var seed: [32]u8 = undefined;
-    @memset(&seed, 0);
-    // 系统熵(尽力而为;失败时仅用下方时间戳/指针种子)。
-    if (std.Io.Dir.openFileAbsolute(io, "/dev/urandom", .{})) |f| {
-        defer f.close(io);
-        var ent: [24]u8 = undefined;
-        if (f.readStreaming(io, &.{ent[0..]})) |n| {
-            for (ent[0..n], 0..) |b, i| seed[i % 32] ^= b;
-        } else |_| {}
-    } else |_| {}
-
-    const t = zmodu.time.monotonicNowMilliseconds();
-    std.mem.writeInt(u64, seed[0..8], @as(u64, @intCast(t)), .little);
-    std.mem.writeInt(u64, seed[8..16], @intFromPtr(buf.ptr), .little);
-    std.mem.writeInt(u64, seed[16..24], @intCast(t *% 31 +% 17), .little);
-    std.mem.writeInt(u64, seed[24..32], @as(u64, @intCast(t)) *% 0x9e3779b97f4a7c15, .little);
-    var csprng = std.Random.DefaultCsprng.init(seed);
-    csprng.random().bytes(buf);
-}

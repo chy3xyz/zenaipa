@@ -137,7 +137,9 @@ pub const Dispatcher = struct {
     fn runLoop(self: *Dispatcher) void {
         while (self.running.load(.monotonic)) {
             self.tick();
-            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(self.tick_interval_ms)), .real) catch {};
+            std.Io.sleep(self.io, std.Io.Duration.fromMilliseconds(@intCast(self.tick_interval_ms)), .real) catch |err| {
+                std.log.debug("[task] dispatcher sleep interrupted: {s}", .{@errorName(err)});
+            };
         }
     }
 
