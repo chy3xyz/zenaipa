@@ -1,6 +1,6 @@
 # Zenaipa 文档
 
-面向使用者的入口在仓库根目录的 [README](../README.md) 和 [简体中文 README](../README.zh-CN.md)。这里是其余文档的目录。
+面向使用者的入口在仓库根目录的 [README](../README.md) 和 [简体中文 README](../README.zh-CN.md)。英文上手、配置和 API 在 [docs/en](en/README.md)。这里是中文文档目录。
 
 ## 使用
 

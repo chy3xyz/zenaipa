@@ -1,5 +1,7 @@
 # API
 
+英文版见 [docs/en/api.md](en/api.md)。
+
 所有业务接口使用 JSON 信封：
 
 ```json

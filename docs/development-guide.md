@@ -27,8 +27,11 @@ zent codegen Client ──► sqlite / PostgreSQL
 ```
 
 - 分层职责严格:**api 层做 HTTP 翻译,service 层做业务,persistence 层做数据**。
-  新模块请保持同样的六文件骨架(见 §2),不要跨层写 SQL 或 HTTP。
+  新模块请保持同样的分层骨架(见 §2):`model` / `persistence` / `service` / `api` / `module`,外加可选的 `root.zig`。不要跨层写 SQL 或 HTTP。
 - **`ai` 是唯一拆了子域的模块**:`provider` / `session` / `governance` 各自拥有表和 `service.zig`。模块根的 `service.zig`、`api.zig`、`model.zig` 是组合层,只 import 子域公开面。子域之间不互相 import。
+- 子域按「会分开变化的聚合」拆,不按页面或 HTTP 路由拆。只有一个模块里同时装着多组表,而且改其中一组时不应碰到另一组的 `persistence.zig`,才值得拆。
+- 同一个聚合里的附属表留在原模块。`user` 拥有 `User`、`PasswordToken`、`EmailVerification`;重置密码要在同一次写入里改密码并作废令牌,拆开会把这笔事务推到组合层。
+- `auth` 和 `system` 没有自己的表,它们组合其他模块的服务,保持扁平。`task`、`file`、`notify`、`audit`、`tenant`、`mail_template` 各自只有一张主表,继续用扁平布局。
 - 后端每个模块是一个目录:`src/modules/<name>/`;前端对应
   `web/src/pages/<Name>.tsx` + `web/src/api/<domain>/`。
 - 依赖关系:`api → service → persistence → zent`;模块间只通过

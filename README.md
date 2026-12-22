@@ -57,7 +57,7 @@ cd web && npm install && npm run dev
 
 Open <http://localhost:3001> and sign in with the admin account. Without SMTP, verification and reset mail is printed on the API console.
 
-Full setup, Docker, and the first-run checklist: [docs/getting-started.md](docs/getting-started.md).
+Full setup, Docker, and the first-run checklist: [docs/en/getting-started.md](docs/en/getting-started.md).
 
 ## Features
 
@@ -71,13 +71,13 @@ Full setup, Docker, and the first-run checklist: [docs/getting-started.md](docs/
 
 ## Documentation
 
-Deeper guides under `docs/` are maintained in Chinese. The tables below point at the current files.
+User-facing guides are in English under `docs/en/`. The development guide, streaming contract, and backup playbook are maintained in Chinese.
 
 | Doc | What it covers |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | Prerequisites, local run, admin bootstrap, Docker |
-| [Configuration](docs/configuration.md) | Every `ZENAIPA_*` variable and production fail-closed rules |
-| [API](docs/api.md) | JSON envelope and route map |
+| [Getting started](docs/en/getting-started.md) | Prerequisites, local run, admin bootstrap, Docker |
+| [Configuration](docs/en/configuration.md) | Every `ZENAIPA_*` variable and production fail-closed rules |
+| [API](docs/en/api.md) | JSON envelope and route map |
 | [Development guide](docs/development-guide.md) | Module layout, transactions, tenancy, testing pitfalls |
 | [Streaming chat](docs/streaming.md) | SSE contract for the AI assistant |
 | [Backup](docs/backup.md) | SQLite, PostgreSQL, and upload snapshots |

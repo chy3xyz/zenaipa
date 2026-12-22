@@ -1,6 +1,6 @@
 # 配置
 
-所有运行时配置都是 `ZENAIPA_*` 环境变量。默认值以 [`src/config.zig`](../src/config.zig) 为准。
+所有运行时配置都是 `ZENAIPA_*` 环境变量。默认值以 [`src/config.zig`](../src/config.zig) 为准。英文版见 [docs/en/configuration.md](en/configuration.md)。
 
 ## 生产启动条件
 

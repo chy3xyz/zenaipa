@@ -57,7 +57,7 @@ cd web && npm install && npm run dev
 
 打开 <http://localhost:3001>，用管理员账号登录。未配置 SMTP 时，验证和重置邮件会打印在 API 控制台。
 
-完整步骤、Docker 和首次启动检查见 [docs/getting-started.md](docs/getting-started.md)。该文档目前以中文维护。
+完整步骤、Docker 和首次启动检查见 [docs/getting-started.md](docs/getting-started.md)。英文版在 [docs/en/getting-started.md](docs/en/getting-started.md)。
 
 ## 功能
 

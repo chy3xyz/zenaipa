@@ -1,6 +1,6 @@
 # 快速开始
 
-本文说明如何在本机跑起 Zenaipa，并完成第一次登录。
+本文说明如何在本机跑起 Zenaipa，并完成第一次登录。英文版见 [docs/en/getting-started.md](en/getting-started.md)。
 
 ## 前置条件
 
